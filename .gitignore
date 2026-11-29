@@ -88,3 +88,7 @@ __pycache__/
 
 # gen-icons.py is a helper, not needed in repo
 gen-icons.py
+
+# Test fixtures written by old releases (dummy password "pw", no real data).
+!src-tauri/tests/fixtures/old.key
+!src-tauri/tests/fixtures/legacy.timenc-journal
