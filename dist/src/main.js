@@ -791,13 +791,6 @@ function bindJournalUI() {
   // Delete entry
   $id("delete-entry-btn")?.addEventListener("click", deleteCurrentEntry);
 
-  // Tag input
-  $id("add-tag-input")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      addTag();
-    }
-  });
 
   // Mood change
   $id("mood-select")?.addEventListener("change", () => {
@@ -828,8 +821,7 @@ function bindJournalUI() {
     const results = currentJournal.entries.filter(
       (en) =>
         (en.title || "").toLowerCase().includes(query) ||
-        htmlToPlainText(en.content || "").toLowerCase().includes(query) ||
-        (en.tags || []).some((t) => t.toLowerCase().includes(query))
+        htmlToPlainText(en.content || "").toLowerCase().includes(query)
     );
     renderSearchResults(results, query);
   });
@@ -1394,8 +1386,7 @@ function renderEntryList() {
         ${showMood && e.mood ? `<span class="ei-mood" title="${escapeHtml(e.mood)}">${MOOD_EMOJI[e.mood] || ""}</span>` : ""}
         <span class="ei-date">${formatEntryDate(e.timestamp)}</span>
       </div>
-      ${e.tags?.length ? `<div class="ei-tags">${e.tags.map((t) => `<span class="tag-badge">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
-    </div>`
+          </div>`
     )
     .join("");
 
@@ -1425,7 +1416,6 @@ function selectEntry(id) {
   setEditorContent(entry.content || "", entry.attachments);
   $id("mood-select").value = entry.mood || "neutral";
 
-  renderTags();
   renderAttachments();
   updateWordCount();
   updateMetadata();
@@ -1484,63 +1474,6 @@ function setDateAsTitle() {
     input.value += ` — ${dateStr}`;
   }
   handleTitleInput();
-}
-
-// ── Tags ──
-function addTag() {
-  const input = $id("add-tag-input");
-  if (!input) return;
-  const tag = input.value.trim().toLowerCase();
-  if (!tag) return;
-
-  const entry = currentJournal.entries.find((e) => e.id === activeEntryId);
-  if (!entry) return;
-  if (!entry.tags) entry.tags = [];
-  if (entry.tags.includes(tag)) {
-    input.value = "";
-    return;
-  }
-
-  entry.tags.push(tag);
-  input.value = "";
-  renderTags();
-  markDirty();
-}
-
-function removeTag(tag) {
-  const entry = currentJournal.entries.find((e) => e.id === activeEntryId);
-  if (!entry || !entry.tags) return;
-  entry.tags = entry.tags.filter((t) => t !== tag);
-  renderTags();
-  markDirty();
-}
-
-// Make it globally accessible for inline onclick handlers
-window.removeTag = removeTag;
-
-function renderTags() {
-  const container = $id("tags-row");
-  if (!container) return;
-
-  const entry = currentJournal.entries.find((e) => e.id === activeEntryId);
-  if (!entry) return;
-
-  const tags = (entry.tags || []).map(
-    (t) => `
-    <span class="tag-chip">
-      ${escapeHtml(t)}
-      <button onclick="removeTag('${escapeJs(t)}')">${IC_X}</button>
-    </span>`
-  );
-
-  // Rebuild: keep the input at the end
-  const existingChips = container.querySelectorAll(".tag-chip");
-  existingChips.forEach((c) => c.remove());
-
-  const input = $id("add-tag-input");
-  tags.forEach((html) => {
-    input.insertAdjacentHTML("beforebegin", html);
-  });
 }
 
 // ── Attachments ──
@@ -2917,6 +2850,8 @@ async function exportMarkdown() {
       md += `Title: ${entry.title || "(Untitled)"}\n`;
       md += `Date: ${formatDate(entry.timestamp)}\n`;
       if (showMood) md += `Mood: ${MOOD_EMOJI[entry.mood] || ""} ${entry.mood || "neutral"}\n`;
+      // Tags can no longer be edited, but ones saved by older versions are
+      // still in the file; keep them in the export so nothing is lost.
       if (entry.tags?.length) md += `Tags: ${entry.tags.map((t) => `#${t}`).join(", ")}\n\n`;
       else md += `\n`;
 

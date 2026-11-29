@@ -19,16 +19,16 @@ Every journal is a single `.lbook` container file, encrypted end-to-end with **C
 - 📓 **Journal or general notes mode** — diary-style (date titles, mood tracking) or plain notes
 - 🖼️ **Inline images & file attachments** — paste, drag-and-drop, or attach any file; images embed directly in entries
 - ✍️ **Rich text editor** (WYSIWYG) with formatting toolbar, links and quotes
-- 🏷️ **Tags & mood** tracking for every entry
+- 😄 **Mood** tracking for every entry (journal mode)
 - 🔍 **Full-text search** across all entries
 - 😀 **Emoji picker** with ~370 searchable emojis
 - 📅 **Date-as-title** button for quick logging
-- 🔑 **Change password** and optional **keyfiles** without losing attachments
+- 🔑 **Change password**, add/replace/remove **keyfiles** and pick the key-derivation strength (Standard 256 MiB or Maximum 1 GiB Argon2id) without losing attachments
 - ⏱️ **Auto-lock** after configurable inactivity, with auto-save before locking
 - 📤 **Markdown export**, including attachments
 - 🕐 **Recent journals** with quick-open
 - 🎨 **Dark theme**
-- ⌨️ **Keyboard shortcuts** — Ctrl+S, Ctrl+N, Ctrl+E, Ctrl+F, Ctrl+/
+- ⌨️ **Keyboard shortcuts** — Ctrl+S, Ctrl+N, Ctrl+E, Ctrl+F, Ctrl+L, Ctrl+,, Ctrl+/
 - 💾 **Auto-save** every 30 seconds
 - 🖥️ **Cross-platform** — Windows, macOS, Linux
 
@@ -50,6 +50,8 @@ No separate TimENC installation is required — it is pinned as a git dependency
 | `Ctrl+N` | New entry |
 | `Ctrl+E` | Open emoji picker |
 | `Ctrl+F` | Focus search |
+| `Ctrl+L` | Lock journal |
+| `Ctrl+,` | Settings |
 | `Ctrl+/` | Show shortcuts |
 | `Escape` | Close modals |
 
@@ -88,14 +90,14 @@ A keyfile is 32 bytes of random data. When used, **both the password AND the key
 │ Argon2 params, nonce, index length            │
 ├─────────────────────────────────────────────┤
 │ INDEX (zstd-compressed, then encrypted):     │
-│ all entry text, tags, metadata, blob table   │
+│ all entry text, metadata, blob table         │
 ├─────────────────────────────────────────────┤
 │ BLOB per attachment (individually encrypted, │
 │ unique nonce, bound to header + position)    │
 └─────────────────────────────────────────────┘
 ```
 
-Opening a journal derives the Argon2id key once, decrypts only the index (entries, tags, metadata appear instantly), and keeps a keyed session that decrypts individual attachment blobs on demand — without re-deriving the key or reading the rest of the file. Saving writes to a staging file, re-decrypts and byte-compares it against the input before replacing the original (with a rolling `.bak`), so a format bug can only refuse to save, never corrupt existing data.
+Opening a journal derives the Argon2id key once, decrypts only the index (entries and metadata appear instantly), and keeps a keyed session that decrypts individual attachment blobs on demand — without re-deriving the key or reading the rest of the file. Saving builds the container in memory, decrypts it again and byte-compares it against the input, then writes it to a staging file, flushes it to disk (fsync) and atomically renames it over the original — so a format bug can only refuse to save, and a crash or power cut leaves either the complete old or the complete new file. No backup or temporary files are left behind.
 
 ### Project Structure
 
@@ -131,7 +133,7 @@ Opening a journal derives the Argon2id key once, decrypts only the index (entrie
 
 ## 🔒 Security
 
-- **Plaintext never touches disk** — encryption happens entirely in memory; only ciphertext is written, atomically, with a rolling `.bak` backup.
+- **Plaintext never touches disk** — encryption happens entirely in memory; only ciphertext is written, atomically and fsync'd.
 - **Passwords and derived keys live only in RAM** — zeroed on drop via the `zeroize` crate.
 - **Keyfile paths** are session-only; never persisted.
 - **Argon2id** key derivation (256 MiB memory, time cost 3, parallelism 4) — deliberately slow and memory-hard against brute-force.
