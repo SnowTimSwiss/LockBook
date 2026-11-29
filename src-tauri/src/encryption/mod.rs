@@ -453,6 +453,55 @@ mod tests {
         assert!(load_journal(p, "pw", None).is_ok());
     }
 
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+    }
+
+    /// Open a journal written by an older release, check its content, then
+    /// save it with this version and open the result again.
+    fn assert_old_journal_opens(name: &str, keyfile: Option<&str>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join(name);
+        std::fs::copy(fixture(name), &path).unwrap();
+        let p = path.to_str().unwrap();
+
+        assert!(open_journal_session(p, "wrong", keyfile).is_err(), "{name}: wrong password accepted");
+        let full = load_journal(p, "pw", keyfile).unwrap();
+        assert_eq!(full.entries.len(), 1, "{name}");
+        let att = &full.entries[0].attachments[0];
+        assert_eq!(BASE64.decode(&att.data).unwrap(), b"hello attachment", "{name}");
+
+        let (lazy, session) = open_journal_session(p, "pw", keyfile).unwrap();
+        assert_eq!(lazy.entries.len(), 1);
+        if let Some(session) = session {
+            assert_eq!(session.decrypt_blob(&att.id).unwrap(), b"hello attachment");
+        }
+
+        // Re-save with the current code (migrates legacy files to LBOOK2).
+        save_journal(p, "pw", keyfile, &full, container::DEFAULT_KDF).unwrap();
+        let again = load_journal(p, "pw", keyfile).unwrap();
+        assert_eq!(again.to_json().unwrap(), full.to_json().unwrap(), "{name}: changed after re-save");
+    }
+
+    #[test]
+    fn opens_files_from_lockbook_2_1_container() {
+        assert_old_journal_opens("old.lbook", None);
+    }
+
+    #[test]
+    fn opens_files_from_lockbook_2_1_container_with_keyfile() {
+        let kf = fixture("old.key");
+        let kf = kf.to_str().unwrap();
+        assert_old_journal_opens("old-kf.lbook", Some(kf));
+        // Without the keyfile it must not open.
+        assert!(load_journal(fixture("old-kf.lbook").to_str().unwrap(), "pw", None).is_err());
+    }
+
+    #[test]
+    fn opens_files_from_pre_2_0_timenc_journal() {
+        assert_old_journal_opens("legacy.timenc-journal", None);
+    }
+
     #[test]
     fn save_journal_with_empty_attachment_data() {
         // A migrated v1 attachment whose bytes were stripped and never refilled.
