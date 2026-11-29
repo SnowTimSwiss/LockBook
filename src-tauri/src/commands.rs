@@ -34,8 +34,8 @@ const TIMENC_BUNDLED: &str = "bundled (in-process)";
 /// to expose a git-pinned dependency's version to the depending crate at
 /// compile time, so this is kept in sync by hand — update it whenever the
 /// `rev` on the `timenc` git dependency in `Cargo.toml` is bumped.
-const TIMENC_VERSION: &str = "2.2.2";
-const TIMENC_REV: &str = "6e4d631";
+const TIMENC_VERSION: &str = "4.0.0";
+const TIMENC_REV: &str = "b067c2a";
 
 /// Returns info about the TimENC implementation for the UI banner.
 ///
@@ -58,7 +58,7 @@ pub async fn check_timenc_installed() -> bool {
     true
 }
 
-/// Returns the bundled TimENC version, e.g. "2.2.2 (bundled, rev 6e4d631)".
+/// Returns the bundled TimENC version, e.g. "4.0.0 (bundled, rev b067c2a)".
 #[tauri::command]
 pub async fn get_timenc_version() -> Option<String> {
     Some(format!("{} ({}, rev {})", TIMENC_VERSION, TIMENC_BUNDLED, TIMENC_REV))

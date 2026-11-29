@@ -69,6 +69,8 @@ fn load_timenc_journal(
             password: password.to_string(),
             keyfile_path: keyfile.map(PathBuf::from),
             output_dir: out_dir.clone(),
+            // The input is our private temp copy; the user's file is never touched.
+            delete_source: false,
         },
     )
     .map_err(|e| JournalError::DecryptionFailed(e.to_string()))?;
@@ -316,6 +318,9 @@ mod tests {
                 keyfile_path: keyfile.map(|p| p.to_path_buf()),
                 output_path: legacy_path.clone(),
                 compress: false,
+                kdf_profile: timenc::KdfProfile::Balanced,
+                pad: false,
+                delete_source: false,
             },
         )
         .expect("legacy encrypt");

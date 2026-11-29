@@ -64,6 +64,7 @@ use timenc::crypto::{
     decrypt_chunk, derive_key, encrypt_chunk, generate_nonce, generate_salt, KEY_LEN, NONCE_SIZE,
     SALT_SIZE,
 };
+use timenc::KdfParams;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{JournalError, Result};
@@ -78,9 +79,9 @@ const FORMAT_VERSION: u8 = 1;
 
 /// Argon2id parameters, matching TimENC's v4 defaults for consistency. Stored in
 /// the header, so decryption uses the file's own values rather than these.
-const ARGON2_TIME_COST: u32 = 3;
-const ARGON2_MEMORY_KIB: u32 = 262_144; // 256 MiB
-const ARGON2_PARALLELISM: u32 = 4;
+const ARGON2_TIME_COST: u32 = KdfParams::BALANCED.time_cost; // 3 passes
+const ARGON2_MEMORY_KIB: u32 = KdfParams::BALANCED.memory_kib; // 256 MiB
+const ARGON2_PARALLELISM: u32 = KdfParams::BALANCED.parallelism; // 4 lanes
 
 /// Length of the fixed header up to (but excluding) `index_len`. This prefix is
 /// what every section is authenticated against.
@@ -230,7 +231,8 @@ pub fn build_container(
         memory_kib,
         parallelism,
         keyfile_bytes.as_deref(),
-    );
+    )
+    .map_err(|e| JournalError::EncryptionFailed(format!("key derivation failed: {e}")))?;
     let key_ref: &[u8; KEY_LEN] = &key;
 
     // Header prefix: everything the sections are authenticated against.
@@ -368,7 +370,10 @@ pub fn open_session(
         memory_kib,
         parallelism,
         keyfile_bytes.as_deref(),
-    );
+    )
+    // TimENC validates the Argon2 cost parameters before deriving, so a crafted
+    // header cannot request gigabytes of memory or a deliberately weak KDF.
+    .map_err(|e| JournalError::InvalidFormat(format!("unusable key derivation parameters: {e}")))?;
 
     let index_compressed = decrypt_chunk(&key, &index_nonce, &index_ct, &index_aad(&header_prefix))
         .map_err(|_| JournalError::DecryptionFailed("wrong password or keyfile".to_string()))?;
@@ -498,7 +503,10 @@ pub fn read_container_from_bytes(
         memory_kib,
         parallelism,
         keyfile_bytes.as_deref(),
-    );
+    )
+    // TimENC validates the Argon2 cost parameters before deriving, so a crafted
+    // header cannot request gigabytes of memory or a deliberately weak KDF.
+    .map_err(|e| JournalError::InvalidFormat(format!("unusable key derivation parameters: {e}")))?;
 
     let index_compressed = decrypt_chunk(&key, &index_nonce, index_ct, &index_aad(&header_prefix))
         .map_err(|_| JournalError::DecryptionFailed("wrong password or keyfile".to_string()))?;

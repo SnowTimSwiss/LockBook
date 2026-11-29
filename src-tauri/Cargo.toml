@@ -27,7 +27,7 @@ thiserror = "1.0"
 # TimENC encryption is bundled in-process (no external `timenc` binary needed).
 # Pinned to a specific commit on main for reproducible builds. For Flathub,
 # regenerate flatpak/cargo-sources.json so this git dep is vendored offline.
-timenc = { git = "https://github.com/SnowTimSwiss/TimENC.git", rev = "6e4d631b9c4427aade728a53ff14432a9a309cb3", default-features = false }
+timenc = { git = "https://github.com/SnowTimSwiss/TimENC.git", rev = "b067c2a187ffa702342cbeef31489759537a81d5", default-features = false }
 dirs = "5.0"
 base64 = "0.22"
 # Encodes raw RGBA clipboard images to PNG before embedding them as attachments.

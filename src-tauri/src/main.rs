@@ -38,6 +38,12 @@ fn main() {
     #[cfg(target_os = "linux")]
     apply_webkit_workarounds();
 
+    // The master key and decrypted entries live in process memory while a
+    // journal is open; a crash dump would write them to disk in plaintext.
+    // (TimENC's `disable_memory_inspection` is deliberately not used: it makes
+    // /proc/<pid> unreadable, which breaks Flatpak portal file dialogs.)
+    timenc::hardening::disable_core_dumps();
+
     env_logger::init();
 
     tauri::Builder::default()
