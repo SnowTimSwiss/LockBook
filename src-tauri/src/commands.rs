@@ -84,17 +84,38 @@ pub async fn generate_keyfile(output_path: String) -> Result<()> {
 
 // ─── Journal lifecycle ───────────────────────────────────────────────────────
 
+/// Map the frontend's profile name to Argon2id parameters.
+fn kdf_for_profile(profile: Option<&str>) -> Result<Option<timenc::KdfParams>> {
+    match profile {
+        None => Ok(None),
+        Some("balanced") => Ok(Some(timenc::KdfProfile::Balanced.params())),
+        Some("paranoid") => Ok(Some(timenc::KdfProfile::Paranoid.params())),
+        Some(other) => Err(JournalError::InvalidFormat(format!("unknown KDF profile '{other}'"))),
+    }
+}
+
+/// The KDF parameters of the open journal, so re-saves keep its profile.
+/// Legacy (not yet migrated) journals get the default.
+fn current_kdf(open: Option<&OpenJournal>) -> timenc::KdfParams {
+    open.and_then(|j| j.session.as_ref())
+        .map(|s| s.kdf())
+        .unwrap_or(encryption::container::DEFAULT_KDF)
+}
+
 /// Create a new empty journal and keep it open in state.
 #[tauri::command]
 pub async fn create_journal(
     path: String,
     password: String,
     keyfile: Option<String>,
+    // "balanced" (default) or "paranoid".
+    kdf_profile: Option<String>,
     state: State<'_, JournalState>,
 ) -> Result<JournalData> {
+    let kdf = kdf_for_profile(kdf_profile.as_deref())?.unwrap_or(encryption::container::DEFAULT_KDF);
     let data_path = path.clone();
     let (data, session) = tauri::async_runtime::spawn_blocking(move || {
-        encryption::create_journal(&data_path, &password, keyfile.as_deref())
+        encryption::create_journal(&data_path, &password, keyfile.as_deref(), kdf)
     })
     .await
     .unwrap_or_else(|err| Err(JournalError::EncryptionFailed(err.to_string())))?;
@@ -148,15 +169,16 @@ pub async fn save_journal(
     // bytes were never decrypted into the UI). Refill those from the currently
     // open container's blobs before writing, so untouched attachments survive.
     // Newly-added attachments already carry their bytes.
-    {
+    let kdf = {
         let guard = state.0.lock().unwrap();
         resolve_stripped_attachments(&mut data, guard.as_ref())?;
-    }
+        current_kdf(guard.as_ref())
+    };
 
     let data_path = path.clone();
     let data_for_disk = data.clone();
     let session = tauri::async_runtime::spawn_blocking(move || {
-        encryption::save_journal(&data_path, &password, keyfile.as_deref(), &data_for_disk)
+        encryption::save_journal(&data_path, &password, keyfile.as_deref(), &data_for_disk, kdf)
     })
     .await
     .unwrap_or_else(|err| Err(JournalError::EncryptionFailed(err.to_string())))?;
@@ -259,6 +281,8 @@ pub async fn change_journal_password(
     // `keyfile` (`None` removes the keyfile requirement). Omitted = keep it.
     change_keyfile: Option<bool>,
     new_keyfile: Option<String>,
+    // "balanced" / "paranoid" to switch profile; omitted = keep the current one.
+    kdf_profile: Option<String>,
     mut data: JournalData,
     state: State<'_, JournalState>,
 ) -> Result<()> {
@@ -277,10 +301,12 @@ pub async fn change_journal_password(
 
     // Refill untouched (stripped) attachments from the current session before
     // re-encrypting the whole journal under the new password.
-    {
+    let requested_kdf = kdf_for_profile(kdf_profile.as_deref())?;
+    let kdf = {
         let guard = state.0.lock().unwrap();
         resolve_stripped_attachments(&mut data, guard.as_ref())?;
-    }
+        requested_kdf.unwrap_or_else(|| current_kdf(guard.as_ref()))
+    };
 
     let data_path = path.clone();
     let data_for_disk = data.clone();
@@ -290,6 +316,7 @@ pub async fn change_journal_password(
             &new_password,
             target_keyfile.as_deref(),
             &data_for_disk,
+            kdf,
         )
     })
     .await
@@ -581,7 +608,7 @@ pub async fn write_temp_attachment(name: String, data_base64: String) -> Result<
             .prefix("lockbook-attachment-")
             .tempdir()
             .map_err(JournalError::Io)?;
-        let dir_path = dir.into_path();
+        let dir_path = dir.keep();
 
         let file_path = dir_path.join(sanitize_file_name(&name));
         std::fs::write(&file_path, &bytes).map_err(JournalError::Io)?;

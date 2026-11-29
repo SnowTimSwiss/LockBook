@@ -77,11 +77,10 @@ const MAGIC: &[u8; 6] = b"LBOOK2";
 /// Current container format version. Bumped only on a real on-disk layout change.
 const FORMAT_VERSION: u8 = 1;
 
-/// Argon2id parameters, matching TimENC's v4 defaults for consistency. Stored in
-/// the header, so decryption uses the file's own values rather than these.
-const ARGON2_TIME_COST: u32 = KdfParams::BALANCED.time_cost; // 3 passes
-const ARGON2_MEMORY_KIB: u32 = KdfParams::BALANCED.memory_kib; // 256 MiB
-const ARGON2_PARALLELISM: u32 = KdfParams::BALANCED.parallelism; // 4 lanes
+/// Argon2id parameters for new journals: TimENC's "balanced" profile (256 MiB,
+/// 3 passes, 4 lanes). Every file records its own parameters in the header, and
+/// re-saves keep them, so a journal created with the "paranoid" profile stays so.
+pub const DEFAULT_KDF: KdfParams = KdfParams::BALANCED;
 
 /// Length of the fixed header up to (but excluding) `index_len`. This prefix is
 /// what every section is authenticated against.
@@ -163,6 +162,7 @@ pub fn read_container_info(path: &Path) -> Result<ContainerInfo> {
 pub struct ContainerSession {
     path: PathBuf,
     key: Zeroizing<[u8; KEY_LEN]>,
+    kdf: KdfParams,
     header_prefix: Vec<u8>,
     blob_region_start: u64,
     blobs: Vec<BlobLoc>,
@@ -170,6 +170,11 @@ pub struct ContainerSession {
 }
 
 impl ContainerSession {
+    /// The Argon2id parameters this container was written with.
+    pub fn kdf(&self) -> KdfParams {
+        self.kdf
+    }
+
     /// True if a blob for `id` exists in this container.
     pub fn has_blob(&self, id: &str) -> bool {
         self.by_id.contains_key(id)
@@ -240,21 +245,20 @@ fn read_keyfile(keyfile: Option<&str>) -> Result<Option<Vec<u8>>> {
 ///
 /// This does **not** touch the filesystem — assembling the container and writing
 /// it are deliberately separate so the save path can round-trip-verify the bytes
-/// entirely in memory (see [`read_container_from_bytes`]) before anything is
+/// entirely in memory (see [`verify_built_container`]) before anything is
 /// written, without re-opening a file that may live behind a sandbox/portal path
 /// that allows writing but not re-opening by path.
 pub fn build_container(
     password: &str,
     keyfile: Option<&str>,
     data: &JournalData,
+    kdf: KdfParams,
 ) -> Result<(Vec<u8>, ContainerSession)> {
     let keyfile_bytes = read_keyfile(keyfile)?;
 
     let salt = generate_salt();
     let index_nonce = generate_nonce();
-    let time_cost = ARGON2_TIME_COST;
-    let memory_kib = ARGON2_MEMORY_KIB;
-    let parallelism = ARGON2_PARALLELISM;
+    let KdfParams { time_cost, memory_kib, parallelism } = kdf;
 
     let key = derive_key(
         password.as_bytes(),
@@ -343,6 +347,7 @@ pub fn build_container(
         // Assigned by the caller once `out` is written to its final location.
         path: PathBuf::new(),
         key,
+        kdf,
         header_prefix,
         blob_region_start,
         blobs: blob_locs,
@@ -430,6 +435,7 @@ pub fn open_session(
     let session = ContainerSession {
         path: path.to_path_buf(),
         key,
+        kdf: KdfParams::new(time_cost, memory_kib, parallelism),
         header_prefix,
         blob_region_start,
         blobs,
@@ -540,7 +546,53 @@ pub fn read_container_from_bytes(
     // header cannot request gigabytes of memory or a deliberately weak KDF.
     .map_err(|e| JournalError::InvalidFormat(format!("unusable key derivation parameters: {e}")))?;
 
-    let index_compressed = decrypt_chunk(&key, &index_nonce, index_ct, &index_aad(&header_prefix))
+    decrypt_container_bytes(&key, &header_prefix, &index_nonce, index_ct, blob_region)
+}
+
+/// Round-trip check for a container that was just built in memory, using the
+/// key it was built with (`session`) instead of running Argon2 a second time.
+///
+/// Argon2 is deterministic, so re-deriving only re-checks what the header says
+/// about salt and cost parameters. That is covered here by requiring the
+/// header bytes to equal exactly the ones the session authenticated against;
+/// everything after the header is fully decrypted and returned for comparison.
+/// This halves the cost of every save (one KDF run instead of two).
+pub fn verify_built_container(bytes: &[u8], session: &ContainerSession) -> Result<JournalData> {
+    if bytes.len() < HEADER_LEN || bytes[..HEADER_PREFIX_LEN] != session.header_prefix[..] {
+        return Err(JournalError::InvalidFormat(
+            "container header does not match the key it was built with".to_string(),
+        ));
+    }
+    let header_prefix = &bytes[..HEADER_PREFIX_LEN];
+    let p = HEADER_PREFIX_LEN - NONCE_SIZE;
+    let index_nonce: [u8; NONCE_SIZE] = header_prefix[p..].try_into().unwrap();
+    let index_len =
+        u64::from_le_bytes(bytes[HEADER_PREFIX_LEN..HEADER_LEN].try_into().unwrap()) as usize;
+    let index_end = HEADER_LEN
+        .checked_add(index_len)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| JournalError::InvalidFormat("index extends past end of buffer".to_string()))?;
+    if session.blob_region_start != index_end as u64 {
+        return Err(JournalError::InvalidFormat("blob region offset mismatch".to_string()));
+    }
+    decrypt_container_bytes(
+        &session.key,
+        header_prefix,
+        &index_nonce,
+        &bytes[HEADER_LEN..index_end],
+        &bytes[index_end..],
+    )
+}
+
+/// Decrypt the index and every blob of an in-memory container with `key`.
+fn decrypt_container_bytes(
+    key: &[u8; KEY_LEN],
+    header_prefix: &[u8],
+    index_nonce: &[u8; NONCE_SIZE],
+    index_ct: &[u8],
+    blob_region: &[u8],
+) -> Result<JournalData> {
+    let index_compressed = decrypt_chunk(key, index_nonce, index_ct, &index_aad(header_prefix))
         .map_err(|_| JournalError::DecryptionFailed("wrong password or keyfile".to_string()))?;
     let mut index_json = zstd::decode_all(&index_compressed[..])
         .map_err(|e| JournalError::InvalidFormat(format!("index decompression failed: {e}")))?;
@@ -570,8 +622,8 @@ pub fn read_container_from_bytes(
                 .ok_or_else(|| {
                     JournalError::InvalidFormat("blob extends past end of buffer".to_string())
                 })?;
-            let aad = blob_aad(&header_prefix, idx as u64);
-            let mut raw = decrypt_chunk(&key, &b.nonce, &blob_region[start..end], &aad)
+            let aad = blob_aad(header_prefix, idx as u64);
+            let mut raw = decrypt_chunk(key, &b.nonce, &blob_region[start..end], &aad)
                 .map_err(|_| JournalError::DecryptionFailed("blob authentication failed".to_string()))?;
             att.data = BASE64.encode(&raw);
             raw.zeroize();

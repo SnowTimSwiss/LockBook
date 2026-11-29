@@ -91,11 +91,17 @@ fn load_timenc_journal(
 /// Serialize `JournalData`, write it to `journal_path` as a v2 `LBOOK2`
 /// container (see [`container`]), and verify it round-trips before committing.
 ///
-/// The write is **crash-safe**: the container is assembled entirely in memory
-/// and streamed to a sibling staging file, a `.bak` of the previous version is
-/// kept, and only then is the finished file atomically `rename`d over the target.
-/// `rename` on the same filesystem is atomic, so the journal on disk is always
-/// either the complete old version or the complete new one — never a partial.
+/// The write is **crash-safe**: the container is assembled entirely in memory,
+/// written to a sibling staging file and flushed to the disk (`fsync`), and
+/// only then atomically `rename`d over the target. `rename` on the same
+/// filesystem is atomic, so the journal on disk is always either the complete
+/// old version or the complete new one — never a partial. No backup copy is
+/// needed for that, so none is left lying around.
+///
+/// Only where the rename is refused (e.g. a Flatpak document portal that
+/// exposes nothing but the file itself) is the target overwritten in place;
+/// then a temporary `.bak` of the previous version is kept until the new bytes
+/// are safely on disk, and removed afterwards.
 /// (This also means no plaintext is ever written to disk, unlike the legacy
 /// TimENC path which staged a plaintext JSON copy.)
 ///
@@ -112,6 +118,7 @@ pub fn save_journal(
     password: &str,
     keyfile: Option<&str>,
     data: &JournalData,
+    kdf: timenc::KdfParams,
 ) -> Result<container::ContainerSession> {
     let _pw = SecurePassword::new(password.to_string());
 
@@ -127,9 +134,9 @@ pub fn save_journal(
     // permits writing but not immediately re-opening by path (Flatpak document
     // portals, some network/FUSE mounts). A corruption bug can therefore at worst
     // refuse to save, never write bad bytes or corrupt the existing file.
-    let (bytes, mut session) = container::build_container(password, keyfile, data)?;
+    let (bytes, mut session) = container::build_container(password, keyfile, data, kdf)?;
 
-    match container::read_container_from_bytes(&bytes, password, keyfile) {
+    match container::verify_built_container(&bytes, &session) {
         Ok(reloaded) => {
             let want = data.to_json()?;
             let got = reloaded.to_json()?;
@@ -147,34 +154,38 @@ pub fn save_journal(
         }
     }
 
-    // Keep a hidden rolling backup of the previous version next to the journal.
-    // Best-effort: a failed backup must not block the save. The name is
-    // dot-prefixed so file managers hide it — the user only ever sees the journal.
-    if target.exists() {
-        let backup = hidden_backup_path_for(&target);
-        let _ = std::fs::copy(&target, &backup);
-    }
-
-    // Verified in memory — commit the bytes to disk. Prefer the crash-safe path:
-    // write a sibling staging file, then `rename` it atomically over the target
-    // (same-filesystem rename is atomic, so the journal is always either fully the
-    // old or fully the new version). If the location rejects that dance — e.g. a
-    // Flatpak document portal that only exposes the originally-opened file and
-    // won't accept a renamed sibling — fall back to writing the already-verified
-    // bytes straight to the target. The `.bak` copy above still holds the prior
-    // version either way.
-    let atomic = std::fs::write(&staging, &bytes)
-        .and_then(|()| std::fs::rename(&staging, &target));
+    // Preferred path: staging file → fsync → atomic rename → fsync directory.
+    let atomic = write_synced(&staging, &bytes).and_then(|()| {
+        std::fs::rename(&staging, &target)?;
+        sync_parent_dir(&target);
+        Ok(())
+    });
     if let Err(atomic_err) = atomic {
         let _ = std::fs::remove_file(&staging);
-        if let Err(direct_err) = std::fs::write(&target, &bytes) {
+        // In-place fallback. The write is not atomic, so keep the previous
+        // version until the new bytes are synced — then drop it again.
+        let backup = hidden_backup_path_for(&target);
+        let have_backup = target.exists()
+            && std::fs::copy(&target, &backup)
+                .and_then(|_| std::fs::File::open(&backup)?.sync_all())
+                .is_ok();
+        if let Err(direct_err) = write_synced(&target, &bytes) {
             return Err(JournalError::EncryptionFailed(format!(
                 "could not write journal to {} (atomic: {atomic_err}; direct: {direct_err}); \
-                 save aborted",
-                target.display()
+                 save aborted{}",
+                target.display(),
+                if have_backup {
+                    format!(", previous version kept at {}", backup.display())
+                } else {
+                    String::new()
+                }
             )));
         }
     }
+
+    // Saved and synced: clear leftovers from earlier interrupted saves and the
+    // rolling `.bak` older versions kept. Best-effort.
+    remove_stale_siblings(&target);
 
     // The bytes are unchanged by the rename; repoint the session at the final
     // path so later on-demand blob reads hit the journal, not the gone staging file.
@@ -200,6 +211,53 @@ fn staging_path_for(target: &Path) -> PathBuf {
     }
 }
 
+/// Write `bytes` to `path` and flush them to the storage device before
+/// returning, so a crash or power cut right after cannot leave an empty file.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// Persist the rename itself (the directory entry). Best-effort; a no-op on
+/// platforms where directories cannot be opened for syncing.
+fn sync_parent_dir(target: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = target;
+}
+
+/// Remove this journal's staging files (`.<name>.<nanos>.tmp`) left by saves
+/// that were interrupted, and its `.<name>.bak`. Only ever called after the
+/// journal itself was written and synced, so neither holds anything newer.
+fn remove_stale_siblings(target: &Path) {
+    let Some(file_name) = target.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return;
+    };
+    let dir = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    let prefix = format!(".{file_name}.");
+    let backup = format!(".{file_name}.bak");
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_tmp = name.starts_with(&prefix)
+            && name.ends_with(".tmp")
+            && name[prefix.len()..name.len() - 4].chars().all(|c| c.is_ascii_digit());
+        if is_tmp || name == backup {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Hidden sibling backup path for `target`
 /// (e.g. `diary.lbook` -> `.diary.lbook.bak`). Dot-prefixed so it stays out of
 /// the user's way: only the journal file itself is visible in the folder.
@@ -221,9 +279,10 @@ pub fn create_journal(
     journal_path: &str,
     password: &str,
     keyfile: Option<&str>,
+    kdf: timenc::KdfParams,
 ) -> Result<(JournalData, container::ContainerSession)> {
     let data = JournalData::default();
-    let session = save_journal(journal_path, password, keyfile, &data)?;
+    let session = save_journal(journal_path, password, keyfile, &data, kdf)?;
     Ok((data, session))
 }
 
@@ -332,7 +391,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("diary.lbook");
         let data = journal_with_attachment(BASE64.encode([1u8, 2, 3]));
-        let res = save_journal(path.to_str().unwrap(), "pw", None, &data);
+        let res = save_journal(path.to_str().unwrap(), "pw", None, &data, container::DEFAULT_KDF);
         assert!(res.is_ok(), "save failed: {:?}", res.err());
     }
 
@@ -341,7 +400,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("diary.lbook");
         let data = journal_with_attachment(BASE64.encode([1u8, 2, 3]));
-        save_journal(path.to_str().unwrap(), "pw", None, &data).unwrap();
+        save_journal(path.to_str().unwrap(), "pw", None, &data, container::DEFAULT_KDF).unwrap();
         let info = container::read_container_info(&path).unwrap();
         assert_eq!(info.format_version, 1);
         assert_eq!(info.kdf_memory_kib, timenc::KdfParams::BALANCED.memory_kib);
@@ -359,14 +418,39 @@ mod tests {
         let kf = kf.to_str().unwrap();
         let data = journal_with_attachment(BASE64.encode([9u8; 16]));
 
-        save_journal(p, "pw", None, &data).unwrap();
+        save_journal(p, "pw", None, &data, container::DEFAULT_KDF).unwrap();
         // Add a keyfile: the password alone must no longer open it.
-        save_journal(p, "pw2", Some(kf), &data).unwrap();
+        save_journal(p, "pw2", Some(kf), &data, container::DEFAULT_KDF).unwrap();
         assert!(load_journal(p, "pw2", None).is_err());
         assert!(load_journal(p, "pw2", Some(kf)).is_ok());
         // Remove it again.
-        save_journal(p, "pw2", None, &data).unwrap();
+        save_journal(p, "pw2", None, &data, container::DEFAULT_KDF).unwrap();
         assert!(load_journal(p, "pw2", None).is_ok());
+    }
+
+    #[test]
+    fn save_leaves_no_backup_or_staging_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("diary.lbook");
+        let p = path.to_str().unwrap();
+        // Leftovers of an interrupted save and an old rolling backup.
+        std::fs::write(dir.path().join(".diary.lbook.123456789.tmp"), b"x").unwrap();
+        std::fs::write(dir.path().join(".diary.lbook.bak"), b"old").unwrap();
+        // Files of other journals / the user must not be touched.
+        std::fs::write(dir.path().join(".other.lbook.123.tmp"), b"x").unwrap();
+        std::fs::write(dir.path().join(".diary.lbook.notes.tmp"), b"x").unwrap();
+
+        let data = journal_with_attachment(BASE64.encode([1u8, 2, 3]));
+        save_journal(p, "pw", None, &data, container::DEFAULT_KDF).unwrap();
+        save_journal(p, "pw", None, &data, container::DEFAULT_KDF).unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![".diary.lbook.notes.tmp", ".other.lbook.123.tmp", "diary.lbook"]);
+        assert!(load_journal(p, "pw", None).is_ok());
     }
 
     #[test]
@@ -375,7 +459,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("diary.lbook");
         let data = journal_with_attachment(String::new());
-        let res = save_journal(path.to_str().unwrap(), "pw", None, &data);
+        let res = save_journal(path.to_str().unwrap(), "pw", None, &data, container::DEFAULT_KDF);
         assert!(res.is_ok(), "save failed: {:?}", res.err());
     }
 
@@ -385,8 +469,8 @@ mod tests {
         let path = dir.path().join("diary.lbook");
         let data = journal_with_attachment(BASE64.encode([9u8, 9, 9]));
         let p = path.to_str().unwrap();
-        save_journal(p, "pw", None, &data).expect("first save");
-        let res = save_journal(p, "pw", None, &data);
+        save_journal(p, "pw", None, &data, container::DEFAULT_KDF).expect("first save");
+        let res = save_journal(p, "pw", None, &data, container::DEFAULT_KDF);
         assert!(res.is_ok(), "second save failed: {:?}", res.err());
     }
 
@@ -401,7 +485,7 @@ mod tests {
         let legacy = write_legacy_journal(dir.path(), v1_json, None);
 
         let loaded = load_journal(legacy.to_str().unwrap(), "pw", None).expect("migrate load");
-        let res = save_journal(legacy.to_str().unwrap(), "pw", None, &loaded);
+        let res = save_journal(legacy.to_str().unwrap(), "pw", None, &loaded, container::DEFAULT_KDF);
         assert!(res.is_ok(), "migrated save failed: {:?}", res.err());
     }
 
@@ -417,7 +501,7 @@ mod tests {
         let legacy = write_legacy_journal(dir.path(), v1_json, Some(&keyfile));
 
         let loaded = load_journal(legacy.to_str().unwrap(), "pw", Some(kf)).expect("migrate load");
-        let res = save_journal(legacy.to_str().unwrap(), "pw", Some(kf), &loaded);
+        let res = save_journal(legacy.to_str().unwrap(), "pw", Some(kf), &loaded, container::DEFAULT_KDF);
         assert!(res.is_ok(), "keyfile migrated save failed: {:?}", res.err());
     }
 
@@ -426,11 +510,41 @@ mod tests {
     #[test]
     fn in_memory_verify_detects_corruption() {
         let data = journal_with_attachment(BASE64.encode([7u8, 7, 7]));
-        let (mut bytes, _s) = container::build_container("pw", None, &data).expect("build");
+        let (mut bytes, s) =
+            container::build_container("pw", None, &data, container::DEFAULT_KDF).expect("build");
+        assert!(container::verify_built_container(&bytes, &s).is_ok());
+        assert!(container::read_container_from_bytes(&bytes, "pw", None).is_ok());
         let i = bytes.len() - 1;
         bytes[i] ^= 0xFF;
-        let res = container::read_container_from_bytes(&bytes, "pw", None);
-        assert!(res.is_err(), "tampered container must not verify");
+        assert!(container::verify_built_container(&bytes, &s).is_err(), "tampered blob must not verify");
+        assert!(container::read_container_from_bytes(&bytes, "pw", None).is_err());
+    }
+
+    /// A header that differs from the one the key was built for (e.g. a salt or
+    /// cost parameter written wrongly) must fail the cheap verifier too.
+    #[test]
+    fn in_memory_verify_detects_header_change() {
+        let data = journal_with_attachment(BASE64.encode([1u8]));
+        let (mut bytes, s) =
+            container::build_container("pw", None, &data, container::DEFAULT_KDF).expect("build");
+        bytes[10] ^= 0x01; // inside the salt
+        assert!(container::verify_built_container(&bytes, &s).is_err());
+    }
+
+    /// Re-saving keeps the journal's own KDF profile (here: a cheap custom one).
+    #[test]
+    fn save_keeps_requested_kdf_params() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("diary.lbook");
+        let p = path.to_str().unwrap();
+        let kdf = timenc::KdfParams::new(1, 16 * 1024, 1);
+        let data = journal_with_attachment(BASE64.encode([5u8; 4]));
+        let session = save_journal(p, "pw", None, &data, kdf).unwrap();
+        assert_eq!(session.kdf(), kdf);
+        let info = container::read_container_info(&path).unwrap();
+        assert_eq!((info.kdf_time_cost, info.kdf_memory_kib, info.kdf_parallelism), (1, 16 * 1024, 1));
+        let (_, reopened) = open_journal_session(p, "pw", None).unwrap();
+        assert_eq!(reopened.unwrap().kdf(), kdf);
     }
 }
 
