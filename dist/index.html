@@ -93,6 +93,11 @@
       <label class="form-label">Confirm Password</label>
       <input class="form-input" id="create-confirm-pw" type="password" placeholder="Repeat password…"/>
     </div>
+    <div class="pw-strength" id="create-pw-strength" aria-live="polite">
+      <div class="pw-strength-bar"><span></span></div>
+      <span class="pw-strength-label">At least 8 characters</span>
+    </div>
+    <div class="caps-warning" data-caps-for="create-password create-confirm-pw" hidden>⇪ Caps Lock is on</div>
 
     <div class="form-group">
       <label class="form-label">Keyfile <span style="color:var(--text-muted)">(optional)</span></label>
@@ -101,6 +106,15 @@
         <button class="btn btn-secondary btn-sm" id="create-browse-keyfile">Browse</button>
         <button class="btn btn-secondary btn-sm" id="create-gen-keyfile" title="Generate new keyfile">Gen</button>
       </div>
+    </div>
+
+    <div class="form-group">
+      <label class="form-label">Key derivation strength</label>
+      <div class="segmented" id="create-kdf">
+        <button type="button" class="seg-btn active" data-kdf="balanced">Standard</button>
+        <button type="button" class="seg-btn" data-kdf="paranoid">Maximum</button>
+      </div>
+      <div class="form-hint" id="create-kdf-hint"></div>
     </div>
 
     <div class="error-msg" id="create-error"></div>
@@ -125,6 +139,7 @@
       <label class="form-label">Password</label>
       <input class="form-input" id="lock-password" type="password"
              placeholder="Enter password…" autocomplete="current-password"/>
+      <div class="caps-warning" data-caps-for="lock-password" hidden>⇪ Caps Lock is on</div>
     </div>
 
     <div class="form-group">
@@ -277,9 +292,7 @@
     <span id="status-text">Ready</span>
     <span class="spacer"></span>
     <span id="sb-wordcount" style="opacity:.6;font-size:11px"></span>
-    <span style="opacity:.3;margin:0 8px;font-size:11px">·</span>
-    <span style="opacity:.4;font-size:11px">Ctrl+S Save · Ctrl+N New · Ctrl+E Emoji · Ctrl+/ Shortcuts</span>
-    <button id="btn-shortcuts-help" title="Keyboard shortcuts (Ctrl+/)">?</button>
+    <button id="btn-shortcuts-help" title="Keyboard shortcuts (Ctrl+/)" aria-label="Keyboard shortcuts">?</button>
   </div>
 
 </div><!-- /journal-ui -->
@@ -377,6 +390,7 @@
           <div class="pw-strength-bar"><span></span></div>
           <span class="pw-strength-label">Leave empty to keep the current password</span>
         </div>
+        <div class="caps-warning" data-caps-for="settings-current-password settings-new-password settings-confirm-password" hidden>⇪ Caps Lock is on</div>
 
         <div class="form-group">
           <label class="form-label">Keyfile</label>
@@ -391,6 +405,15 @@
             <button class="btn btn-secondary btn-sm" id="settings-browse-keyfile" type="button">Browse</button>
             <button class="btn btn-secondary btn-sm" id="settings-generate-keyfile" type="button">Generate…</button>
           </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Key derivation strength</label>
+          <div class="segmented" id="settings-kdf-mode">
+            <button type="button" class="seg-btn" data-kdf="balanced">Standard</button>
+            <button type="button" class="seg-btn" data-kdf="paranoid">Maximum</button>
+          </div>
+          <div class="form-hint" id="settings-kdf-hint"></div>
         </div>
 
         <div class="error-msg settings-error" id="settings-security-error"></div>

@@ -69,6 +69,12 @@ const IC_X = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M1
 // Matches `![alt](attachment:<id> "width=<px>")` — the "width" part is optional.
 const ATTACHMENT_IMG_SOURCE = String.raw`!\[([^\]]*)\]\(attachment:([\w-]+)(?:\s+"width=(\d+)")?\)`;
 
+// Same emoji as the mood picker in the editor toolbar.
+const MOOD_EMOJI = { happy: "😄", neutral: "😐", sad: "😢", angry: "😡", anxious: "😰" };
+
+// Dates and relative times follow the system language.
+const UI_LOCALE = navigator.language || undefined;
+
 // ── DOM refs ──
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
@@ -100,11 +106,34 @@ document.addEventListener("DOMContentLoaded", () => {
   setupEmojiPicker();
   setupKeyboardShortcuts();
   setupCloseGuard();
+  setupCapsLockWarnings();
 
   $id("shortcuts-close-btn")?.addEventListener("click", () => {
     $id("shortcuts-modal")?.classList.add("hidden");
   });
 });
+
+// Show "Caps Lock is on" under password fields while one of them has focus.
+// `.caps-warning[data-caps-for]` lists the input ids it belongs to.
+function setupCapsLockWarnings() {
+  let capsOn = false;
+  const refresh = () => {
+    const id = document.activeElement?.id;
+    document.querySelectorAll(".caps-warning").forEach((el) => {
+      const mine = (el.dataset.capsFor || "").split(/\s+/).includes(id);
+      el.hidden = !(capsOn && mine);
+    });
+  };
+  const track = (e) => {
+    if (typeof e.getModifierState === "function") capsOn = e.getModifierState("CapsLock");
+    refresh();
+  };
+  document.addEventListener("keydown", track, true);
+  document.addEventListener("keyup", track, true);
+  document.addEventListener("mousedown", track, true);
+  document.addEventListener("focusin", refresh);
+  document.addEventListener("focusout", () => setTimeout(refresh, 0));
+}
 
 // Guard against closing the window mid-save. A save rewrites the encrypted
 // journal file; if the process dies partway through, the file is left truncated
@@ -489,6 +518,22 @@ function applyModeUi() {
 function bindCreateScreen() {
   bindModeToggle("create-mode-toggle");
 
+  const updateCreateStrength = () =>
+    renderPasswordStrength(
+      $id("create-pw-strength"),
+      $id("create-password")?.value || "",
+      $id("create-confirm-pw")?.value || "",
+      "At least 8 characters."
+    );
+  $id("create-password")?.addEventListener("input", updateCreateStrength);
+  $id("create-confirm-pw")?.addEventListener("input", updateCreateStrength);
+  const updateKdfHint = () => {
+    const hint = $id("create-kdf-hint");
+    if (hint) hint.textContent = KDF_HINTS[getSegmented("create-kdf", "kdf", "balanced")];
+  };
+  bindSegmented("create-kdf", "kdf", updateKdfHint);
+  updateKdfHint();
+
   // Browse folder
   $id("create-browse-btn")?.addEventListener("click", async () => {
     const dir = await window.__TAURI__.dialog.open({ directory: true });
@@ -552,7 +597,7 @@ async function doCreateJournal() {
   }
 
   if (!name) return showCreateError("Please enter a name for the journal.");
-  if (!folder) return showCreateError("Ordner auswählen");
+  if (!folder) return showCreateError("Please choose where to save the journal.");
   if (!password) return showCreateError("Please choose a password.");
   if (password !== confirm) return showCreateError("The passwords don't match.");
   if (password.length < 8) return showCreateError("Use at least 8 characters for the password.");
@@ -564,6 +609,7 @@ async function doCreateJournal() {
       path: filePath,
       password,
       keyfile: currentKeyfile || null,
+      kdfProfile: getSegmented("create-kdf", "kdf", "balanced"),
     });
 
     currentFilePath = filePath;
@@ -651,7 +697,7 @@ async function doUnlockJournal() {
   }
 
   if (!password) return showLockError("Please enter the password.");
-  if (!currentFilePath) return showLockError("Kein Journal ausgewählt");
+  if (!currentFilePath) return showLockError("No journal selected.");
 
   currentKeyfile = keyfile || null;
 
@@ -803,6 +849,44 @@ function bindJournalUI() {
 //   About        – read-only
 
 let settingsKeyfileMode = "keep";
+// Key-derivation profile of the open journal ("balanced" / "paranoid") as read
+// from its header, and the one picked in the Security pane.
+let journalKdfProfile = "balanced";
+let settingsKdfProfile = "balanced";
+
+const KDF_HINTS = {
+  balanced: "256 MiB, 3 passes. Unlocking and saving take well under a second.",
+  paranoid: "1 GiB, 4 passes. Much harder to brute-force, but unlocking and each save take a few seconds and need 1 GiB of free memory.",
+};
+
+function bindSegmented(containerId, attr, onChange) {
+  document.querySelectorAll(`#${containerId} .seg-btn`).forEach((btn) =>
+    btn.addEventListener("click", () => {
+      setSegmented(containerId, attr, btn.dataset[attr]);
+      onChange?.(btn.dataset[attr]);
+    })
+  );
+}
+
+function setSegmented(containerId, attr, value) {
+  document.querySelectorAll(`#${containerId} .seg-btn`).forEach((b) =>
+    b.classList.toggle("active", b.dataset[attr] === value)
+  );
+}
+
+function getSegmented(containerId, attr, fallback) {
+  return document.querySelector(`#${containerId} .seg-btn.active`)?.dataset[attr] || fallback;
+}
+
+function settingsKdfChanged() {
+  return settingsKdfProfile !== journalKdfProfile;
+}
+
+function updateSettingsKdfHint() {
+  const hint = $id("settings-kdf-hint");
+  if (!hint) return;
+  hint.textContent = KDF_HINTS[settingsKdfProfile] + (settingsKdfChanged() ? " Applied when you re-encrypt." : "");
+}
 
 function bindSettingsUI() {
   bindModeToggle("settings-mode-toggle");
@@ -877,6 +961,11 @@ function bindSettingsUI() {
     }
   });
   $id("settings-rekey-btn")?.addEventListener("click", reencryptJournal);
+  bindSegmented("settings-kdf-mode", "kdf", (v) => {
+    settingsKdfProfile = v;
+    updateSettingsKdfHint();
+    updatePasswordStrength();
+  });
 
   // ── Preferences pane (applied immediately) ──
   $id("settings-autolock")?.addEventListener("change", () => {
@@ -947,6 +1036,9 @@ function openSettingsModal(tab = "journal") {
   document.querySelectorAll(".pw-toggle").forEach((b) => b.classList.remove("active"));
   $id("settings-new-keyfile").value = "";
   setSettingsKeyfileMode("keep");
+  settingsKdfProfile = journalKdfProfile;
+  setSegmented("settings-kdf-mode", "kdf", settingsKdfProfile);
+  updateSettingsKdfHint();
   updatePasswordStrength();
 
   // Preferences pane
@@ -1062,6 +1154,16 @@ function fillJournalStats() {
       $id("stat-size").textContent = formatFileSize(info.file_size);
       const mib = Math.round(info.kdf_memory_kib / 1024);
       kdfEl.textContent = `Argon2id · ${mib} MiB · ${info.kdf_time_cost} passes`;
+      const profile = info.kdf_memory_kib >= 1024 * 1024 ? "paranoid" : "balanced";
+      if (profile !== journalKdfProfile) {
+        const followed = settingsKdfProfile === journalKdfProfile;
+        journalKdfProfile = profile;
+        if (followed) {
+          settingsKdfProfile = profile;
+          setSegmented("settings-kdf-mode", "kdf", profile);
+        }
+        updateSettingsKdfHint();
+      }
     })
     .catch(() => {});
 }
@@ -1148,25 +1250,32 @@ function passwordStrength(pw) {
   return { score: 4, label: "Strong" };
 }
 
-function updatePasswordStrength() {
-  const wrap = $id("settings-pw-strength");
+// Render a strength meter (`.pw-strength`) for `pw`; `emptyText` is shown
+// while the field is empty.
+function renderPasswordStrength(wrap, pw, confirm, emptyText) {
   if (!wrap) return;
-  const pw = $id("settings-new-password")?.value || "";
-  const confirm = $id("settings-confirm-password")?.value || "";
   const label = wrap.querySelector(".pw-strength-label");
   const { score, label: text } = passwordStrength(pw);
   wrap.dataset.score = String(score);
-  if (!pw) {
-    label.textContent = settingsKeyfileMode === "keep"
-      ? "Leave empty to keep the current password."
-      : "Leave empty to keep the current password and only change the keyfile.";
-  } else if (confirm && confirm !== pw) {
-    label.textContent = `${text} · passwords don't match yet`;
-  } else {
-    label.textContent = text;
-  }
+  if (!pw) label.textContent = emptyText;
+  else if (pw.length < 8) label.textContent = `${text} · at least 8 characters`;
+  else if (confirm && confirm !== pw) label.textContent = `${text} · passwords don't match yet`;
+  else label.textContent = text;
+}
+
+function updatePasswordStrength() {
+  const pw = $id("settings-new-password")?.value || "";
+  renderPasswordStrength(
+    $id("settings-pw-strength"),
+    pw,
+    $id("settings-confirm-password")?.value || "",
+    "Leave empty to keep the current password."
+  );
   const btn = $id("settings-rekey-btn");
-  if (btn) btn.textContent = pw ? "Change password" : (settingsKeyfileMode === "keep" ? "Re-encrypt journal" : "Update keyfile");
+  if (!btn) return;
+  if (pw) btn.textContent = "Change password";
+  else if (settingsKeyfileMode !== "keep") btn.textContent = "Update keyfile";
+  else btn.textContent = "Re-encrypt journal";
 }
 
 async function reencryptJournal() {
@@ -1184,8 +1293,8 @@ async function reencryptJournal() {
     if (next !== confirm) return err("The new passwords don't match.");
     if (next.length < 8) return err("Use at least 8 characters for the new password.");
   }
-  if (!next && settingsKeyfileMode === "keep") {
-    return err("Nothing to change — enter a new password or pick a keyfile option.");
+  if (!next && settingsKeyfileMode === "keep" && !settingsKdfChanged()) {
+    return err("Nothing to change — enter a new password, pick a keyfile option or change the strength.");
   }
   if (settingsKeyfileMode === "change" && !newKeyfile) return err("Choose or generate the new keyfile first.");
 
@@ -1193,7 +1302,7 @@ async function reencryptJournal() {
   const btn = $id("settings-rekey-btn");
   const idle = btn?.textContent;
   try {
-    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>Re-encrypting…'; }
+    if (btn) { btn.disabled = true; btn.classList.add("btn-loading"); btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>Re-encrypting…'; }
     syncActiveEntry();
     normalizeJournalData();
     await window.__TAURI__.invoke("change_journal_password", {
@@ -1203,6 +1312,7 @@ async function reencryptJournal() {
       keyfile: currentKeyfile || null,
       changeKeyfile: settingsKeyfileMode !== "keep",
       newKeyfile: settingsKeyfileMode === "change" ? newKeyfile : null,
+      kdfProfile: settingsKdfChanged() ? settingsKdfProfile : null,
       data: buildJournalPayload(),
     });
     currentPassword = targetPassword;
@@ -1212,7 +1322,10 @@ async function reencryptJournal() {
 
     const what = next
       ? (settingsKeyfileMode === "keep" ? "Password changed" : "Password and keyfile updated")
-      : (settingsKeyfileMode === "remove" ? "Keyfile removed" : "Keyfile updated");
+      : settingsKeyfileMode === "remove" ? "Keyfile removed"
+      : settingsKeyfileMode === "change" ? "Keyfile updated"
+      : "Journal re-encrypted";
+    if (settingsKdfChanged()) journalKdfProfile = settingsKdfProfile;
     showStatus(what, 3500);
     ["settings-current-password", "settings-new-password", "settings-confirm-password", "settings-new-keyfile"]
       .forEach((id) => { const el = $id(id); if (el) el.value = ""; });
@@ -1222,12 +1335,24 @@ async function reencryptJournal() {
     const msg = cleanError(e);
     err(/decrypt|password|keyfile/i.test(msg) ? "Current password (or keyfile) is wrong." : msg);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = idle; }
+    if (btn) { btn.disabled = false; btn.classList.remove("btn-loading"); btn.textContent = idle; }
+    updateSettingsKdfHint();
     updatePasswordStrength();
   }
 }
 
+// Learn the open journal's KDF profile from its header (no password needed).
+function refreshJournalKdfProfile() {
+  window.__TAURI__.invoke("get_journal_info")
+    .then((info) => {
+      if (info) journalKdfProfile = info.kdf_memory_kib >= 1024 * 1024 ? "paranoid" : "balanced";
+    })
+    .catch(() => {});
+}
+
 function enterJournalUI() {
+  journalKdfProfile = "balanced";
+  refreshJournalKdfProfile();
   // Migrate v1.3.0 (Markdown) journals to the v2 HTML model in memory.
   migrateJournalToV2();
   // Normalize journal data to ensure all entries have required fields
@@ -1253,7 +1378,7 @@ function renderEntryList() {
   if (entries.length === 0) {
     container.innerHTML = `
       <div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">
-        Noch keine Einträge. Erstelle den ersten!
+        No entries yet. Create your first one!
       </div>`;
     return;
   }
@@ -1264,9 +1389,9 @@ function renderEntryList() {
     .map(
       (e) => `
     <div class="entry-item ${e.id === activeEntryId ? "active" : ""}" data-id="${e.id}">
-      <div class="ei-title">${escapeHtml(e.title || "(Kein Titel)")}</div>
+      <div class="ei-title">${escapeHtml(e.title || "(Untitled)")}</div>
       <div class="ei-meta">
-        ${showMood && e.mood ? `<span class="ei-mood">${e.mood}</span>` : ""}
+        ${showMood && e.mood ? `<span class="ei-mood" title="${escapeHtml(e.mood)}">${MOOD_EMOJI[e.mood] || ""}</span>` : ""}
         <span class="ei-date">${formatEntryDate(e.timestamp)}</span>
       </div>
       ${e.tags?.length ? `<div class="ei-tags">${e.tags.map((t) => `<span class="tag-badge">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
@@ -1335,7 +1460,7 @@ function createNewEntry() {
 
 function deleteCurrentEntry() {
   if (!activeEntryId) return;
-  if (!confirm("Eintrag wirklich löschen?")) return;
+  if (!confirm("Delete this entry? This cannot be undone.")) return;
 
   currentJournal.entries = currentJournal.entries.filter((e) => e.id !== activeEntryId);
   activeEntryId = null;
@@ -1350,7 +1475,7 @@ function deleteCurrentEntry() {
 function setDateAsTitle() {
   const now = new Date();
   const options = { weekday: "long", year: "numeric", month: "long", day: "numeric" };
-  const dateStr = now.toLocaleDateString("de-DE", options);
+  const dateStr = now.toLocaleDateString(UI_LOCALE, options);
 
   const input = $id("entry-title-input");
   if (input && !input.value) {
@@ -1537,7 +1662,7 @@ async function bindDragAndDropAttach() {
 
     const entry = getActiveEntry();
     if (!entry) {
-      showStatus("⚠ Bitte zuerst einen Eintrag auswählen", 3000);
+      showStatus("⚠ Select an entry first", 3000);
       return;
     }
 
@@ -1584,7 +1709,7 @@ async function handleEditorPaste(e) {
     if (!choice) return; // user cancelled the dialog
     await finalizeAttachment(attachment, { forceAttachmentPanel: choice === "attachment" });
   } catch (err) {
-    showStatus("⚠ Einfügen fehlgeschlagen: " + err, 5000);
+    showStatus("⚠ Paste failed: " + err, 5000);
   }
 }
 
@@ -1676,7 +1801,7 @@ async function attachFilePath(path) {
     const attachment = await window.__TAURI__.invoke("read_attachment_file", { path });
     await finalizeAttachment(attachment);
   } catch (err) {
-    showStatus("⚠ Anhängen fehlgeschlagen: " + err, 5000);
+    showStatus("⚠ Attaching failed: " + err, 5000);
   }
 }
 
@@ -1702,7 +1827,7 @@ async function finalizeAttachment(attachment, { forceAttachmentPanel = false } =
   } else {
     attachment.placement = "panel";
     entry.attachments.push(attachment);
-    showStatus(`Angehängt: ${attachment.name}`, 3000);
+    showStatus(`Attached: ${attachment.name}`, 3000);
   }
 
   markDirty();
@@ -1883,7 +2008,7 @@ function removeAttachment(id) {
   const attachment = entry.attachments?.find((a) => a.id === id);
   if (!attachment) return;
 
-  if (!confirm(`"${attachment.name}" wirklich entfernen?`)) return;
+  if (!confirm(`Remove "${attachment.name}" from this entry?`)) return;
 
   entry.attachments = (entry.attachments || []).filter((a) => a.id !== id);
   markDirty();
@@ -2294,7 +2419,7 @@ function insertLink() {
   const url = prompt("Link-URL:");
   if (!url) return;
   if (!isSafeUrl(url)) {
-    showStatus("⚠ Ungültige URL", 3000);
+    showStatus("⚠ Invalid URL", 3000);
     return;
   }
   document.execCommand("createLink", false, url);
@@ -2401,7 +2526,7 @@ function updateActiveEntryListTitle() {
 
   const item = [...container.querySelectorAll(".entry-item")].find((el) => el.dataset.id === entry.id);
   const titleEl = item?.querySelector(".ei-title");
-  if (titleEl) titleEl.textContent = entry.title || "(Kein Titel)";
+  if (titleEl) titleEl.textContent = entry.title || "(Untitled)";
 }
 
 function handleTitleInput() {
@@ -2782,16 +2907,16 @@ async function exportMarkdown() {
   const showMood = getJournalMode() === "journal";
 
   let md = `# ${name}\n\n`;
-  md += `Exportiert am: ${formatDate(Date.now())}\n`;
-  md += `Eintraege: ${currentJournal.entries.length}\n\n`;
+  md += `Exported: ${formatDate(Date.now())}\n`;
+  md += `Entries: ${currentJournal.entries.length}\n\n`;
   md += `---\n\n`;
 
   try {
     for (const entry of sorted) {
-      md += `## ${entry.title || "(Kein Titel)"}\n\n`;
-      md += `Titel: ${entry.title || "(Kein Titel)"}\n`;
-      md += `Datum: ${formatDate(entry.timestamp)}\n`;
-      if (showMood) md += `Emotion: ${entry.mood || "neutral"}\n`;
+      md += `## ${entry.title || "(Untitled)"}\n\n`;
+      md += `Title: ${entry.title || "(Untitled)"}\n`;
+      md += `Date: ${formatDate(entry.timestamp)}\n`;
+      if (showMood) md += `Mood: ${MOOD_EMOJI[entry.mood] || ""} ${entry.mood || "neutral"}\n`;
       if (entry.tags?.length) md += `Tags: ${entry.tags.map((t) => `#${t}`).join(", ")}\n\n`;
       else md += `\n`;
 
@@ -2810,7 +2935,7 @@ async function exportMarkdown() {
       md += `${htmlToMarkdown(content, imgRelPaths)}\n\n`;
 
       if (fileAttachments.length) {
-        md += `**Anhänge:**\n\n`;
+        md += `**Attachments:**\n\n`;
         for (const { attachment, relPath } of fileAttachments) {
           md += `- [${attachment.name}](${relPath}) (${formatFileSize(attachment.size)})\n`;
         }
@@ -2821,9 +2946,9 @@ async function exportMarkdown() {
     }
 
     await window.__TAURI__.invoke("write_text_file", { path, content: md });
-    showStatus("Exportiert ✓", 3000);
+    showStatus("Exported ✓", 3000);
   } catch (err) {
-    showStatus("⚠ Export fehlgeschlagen: " + err, 5000);
+    showStatus("⚠ Export failed: " + err, 5000);
   }
 }
 
@@ -2835,7 +2960,7 @@ function renderSearchResults(results, query) {
   if (results.length === 0) {
     container.innerHTML = `
       <div style="padding:16px;text-align:center;color:var(--text-muted);font-size:13px">
-        Keine Ergebnisse für "${escapeHtml(query)}"
+        No results for "${escapeHtml(query)}"
       </div>`;
     return;
   }
@@ -2846,9 +2971,9 @@ function renderSearchResults(results, query) {
     .map(
       (e) => `
     <div class="entry-item" data-id="${e.id}">
-      <div class="ei-title">${highlightQuery(e.title || "(Kein Titel)", query)}</div>
+      <div class="ei-title">${highlightQuery(e.title || "(Untitled)", query)}</div>
       <div class="ei-meta">
-        ${showMood && e.mood ? `<span class="ei-mood">${e.mood}</span>` : ""}
+        ${showMood && e.mood ? `<span class="ei-mood" title="${escapeHtml(e.mood)}">${MOOD_EMOJI[e.mood] || ""}</span>` : ""}
         <span class="ei-date">${formatEntryDate(e.timestamp)}</span>
       </div>
       <div style="font-size:11px;color:var(--text-muted);margin-top:3px">
@@ -3046,7 +3171,7 @@ function escapeJs(str) {
 function formatDate(isoOrTs) {
   if (!isoOrTs) return "";
   const d = new Date(isoOrTs);
-  return d.toLocaleDateString("de-DE", {
+  return d.toLocaleDateString(UI_LOCALE, {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -3060,12 +3185,13 @@ function formatEntryDate(iso) {
   const d = new Date(iso);
   const now = new Date();
   const diff = now - d;
+  const rtf = new Intl.RelativeTimeFormat(UI_LOCALE, { numeric: "auto" });
 
-  if (diff < 60000) return "Gerade eben";
-  if (diff < 3600000) return `vor ${Math.floor(diff / 60000)} Min.`;
-  if (diff < 86400000) return `vor ${Math.floor(diff / 3600000)} Std.`;
+  if (diff < 60000) return rtf.format(0, "second");
+  if (diff < 3600000) return rtf.format(-Math.floor(diff / 60000), "minute");
+  if (diff < 86400000) return rtf.format(-Math.floor(diff / 3600000), "hour");
 
-  return d.toLocaleDateString("de-DE", {
+  return d.toLocaleDateString(UI_LOCALE, {
     day: "2-digit",
     month: "short",
     year: d.getFullYear() !== now.getFullYear() ? "numeric" : undefined,

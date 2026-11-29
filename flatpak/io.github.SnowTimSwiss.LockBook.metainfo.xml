@@ -29,6 +29,10 @@
           <li>Password strength meter, journal statistics and encryption details</li>
           <li>Pasted-image behaviour and layout can now be reset from Preferences</li>
           <li>Bundled TimENC updated to 4.0.0, which rejects unsafe key-derivation parameters</li>
+          <li>Optional "Maximum" key derivation strength (1 GiB Argon2id) for new and existing journals</li>
+          <li>Saving is twice as fast and flushed to disk; no backup or temporary files are left next to the journal</li>
+          <li>Caps Lock warning, password strength on the create screen, mood emoji in the entry list</li>
+          <li>Dates follow the system language; remaining German texts translated</li>
           <li>Fixed keyfile generation when creating a journal and the version shown in the app</li>
         </ul>
       </description>

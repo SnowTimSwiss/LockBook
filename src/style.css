@@ -59,6 +59,14 @@ body {
 .welcome-card { width:400px; }
 .create-card  { width:440px; }
 .lock-card    { width:400px; }
+.welcome-card, .create-card, .lock-card { max-width:calc(100vw - 32px); flex-shrink:0; }
+
+/* Tall cards (the create form) scroll instead of being clipped: `safe`
+   centering falls back to start alignment when the card does not fit. */
+#welcome-screen, #create-screen, #lock-screen {
+  overflow-y:auto; justify-content:safe center; padding:24px 0 44px;
+}
+#create-screen .create-card { gap:12px; padding:28px 32px; }
 
 .card-logo { text-align:center; }
 .card-title { font-size:22px; font-weight:700; text-align:center; color:var(--text-primary); }
@@ -668,6 +676,10 @@ img[data-att-id].att-img-unloaded {
 .pw-strength[data-score="4"] .pw-strength-bar span { width:100%; background:var(--success); }
 .pw-strength-label { font-size:11.5px; color:var(--text-muted); }
 
+.caps-warning { font-size:11.5px; color:var(--warning); margin-top:2px; }
+.caps-warning[hidden] { display:none; }
+.create-card .pw-strength { margin-top:-4px; }
+
 /* Segmented control */
 .segmented { display:flex; border:1px solid var(--border); border-radius:var(--radius-sm); overflow:hidden; }
 .seg-btn {
@@ -767,3 +779,6 @@ kbd {
 ::-webkit-scrollbar-track { background:transparent; }
 ::-webkit-scrollbar-thumb { background:var(--border); border-radius:99px; }
 ::-webkit-scrollbar-thumb:hover { background:var(--text-muted); }
+/* The create form scrolls, so its version label flows below the card instead
+   of floating over the buttons. */
+#create-screen .screen-footer { position:static; margin-top:16px; }
