@@ -32,16 +32,6 @@
   </symbol>
 </svg>
 
-<!-- ── TimENC warning banner ──────────────────────────────────────────────── -->
-<div id="timenc-warning">
-  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-  <span id="timenc-warn-msg">TimENC CLI not found on PATH.</span>
-  <a id="timenc-download-link" href="#" style="margin-left:8px;color:var(--warning);display:inline-flex;align-items:center;gap:4px">
-    Download <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg>
-  </a>
-  <span id="timenc-ver" style="margin-left:auto;opacity:.6;font-size:11px"></span>
-</div>
-
 <!-- ══════════════════════════════════════════════════════════════════════════
      WELCOME SCREEN
 ══════════════════════════════════════════════════════════════════════════ -->
@@ -172,7 +162,7 @@
     <span class="sep"></span>
     <span id="journal-title"></span>
     <span class="spacer"></span>
-    <button class="tb-btn" id="btn-settings" title="Journal settings">Settings</button>
+    <button class="tb-btn" id="btn-settings" title="Settings (Ctrl+,)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>Settings</button>
     <button class="tb-btn" id="btn-export-md" title="Export entry as Markdown"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>Export</button>
     <button class="tb-btn primary" id="btn-save" title="Ctrl+S"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></svg>Save</button>
     <button class="tb-btn danger" id="btn-close" title="Close journal"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg>Close</button>
@@ -294,77 +284,193 @@
 
 </div><!-- /journal-ui -->
 
-<div id="settings-modal" class="modal-backdrop hidden">
+<div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
   <div class="modal-box settings-modal-box">
-    <div class="modal-head">
-      <div>
-        <div class="modal-title">Journal Settings</div>
-        <div class="modal-subtitle">Name and password</div>
-      </div>
-      <button class="tool-btn" id="settings-close-btn" title="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
-    </div>
 
-    <div class="settings-section">
-      <div class="settings-section-title">Journal</div>
-      <div class="form-group">
-        <label class="form-label">Journal Name</label>
-        <input class="form-input" id="settings-journal-name" autocomplete="off"/>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Type</label>
-        <div class="mode-toggle" id="settings-mode-toggle">
-          <button type="button" class="mode-toggle-btn" data-mode="journal">📔 Journal</button>
-          <button type="button" class="mode-toggle-btn" data-mode="general">📝 General notes</button>
+    <!-- Navigation -->
+    <nav class="settings-nav" role="tablist" aria-label="Settings sections">
+      <div class="settings-nav-title" id="settings-title">Settings</div>
+      <button class="settings-tab active" role="tab" data-tab="journal" aria-selected="true">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Journal
+      </button>
+      <button class="settings-tab" role="tab" data-tab="security" aria-selected="false">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>Security
+      </button>
+      <button class="settings-tab" role="tab" data-tab="preferences" aria-selected="false">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>Preferences
+      </button>
+      <button class="settings-tab" role="tab" data-tab="about" aria-selected="false">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>About
+      </button>
+    </nav>
+
+    <div class="settings-main">
+      <button class="tool-btn settings-close" id="settings-close-btn" title="Close (Esc)" aria-label="Close settings"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
+
+      <!-- ── Journal ─────────────────────────────────────────────────── -->
+      <section class="settings-pane active" data-pane="journal" role="tabpanel">
+        <header class="pane-head">
+          <h2>Journal</h2>
+          <p>Name and type of the journal that is currently open.</p>
+        </header>
+
+        <div class="form-group">
+          <label class="form-label" for="settings-journal-name">Name</label>
+          <input class="form-input" id="settings-journal-name" autocomplete="off" spellcheck="false"/>
         </div>
-      </div>
-    </div>
+        <div class="form-group">
+          <label class="form-label">Type</label>
+          <div class="mode-toggle" id="settings-mode-toggle">
+            <button type="button" class="mode-toggle-btn" data-mode="journal">📔 Journal</button>
+            <button type="button" class="mode-toggle-btn" data-mode="general">📝 General notes</button>
+          </div>
+          <div class="form-hint">Journal mode adds mood tracking and date titles.</div>
+        </div>
 
-    <div class="settings-section">
-      <div class="settings-section-title">Change Password</div>
-      <div class="form-group">
-        <label class="form-label">Current Password</label>
-        <input class="form-input" id="settings-current-password" type="password" autocomplete="current-password"/>
-      </div>
-      <div class="form-group">
-        <label class="form-label">New Password</label>
-        <input class="form-input" id="settings-new-password" type="password" autocomplete="new-password"/>
-      </div>
-      <div class="form-group">
-        <label class="form-label">Confirm New Password</label>
-        <input class="form-input" id="settings-confirm-password" type="password" autocomplete="new-password"/>
-      </div>
-    </div>
+        <div class="info-grid" id="settings-journal-stats">
+          <div class="info-tile"><span class="info-value" id="stat-entries">–</span><span class="info-label">Entries</span></div>
+          <div class="info-tile"><span class="info-value" id="stat-attachments">–</span><span class="info-label">Attachments</span></div>
+          <div class="info-tile"><span class="info-value" id="stat-words">–</span><span class="info-label">Words</span></div>
+          <div class="info-tile"><span class="info-value" id="stat-size">–</span><span class="info-label">File size</span></div>
+        </div>
 
-    <div class="settings-section">
-      <div class="settings-section-title">Security</div>
-      <div class="form-group">
-        <label class="form-label">Auto-lock after inactivity</label>
-        <select class="form-input" id="settings-autolock">
-          <option value="0">Off</option>
-          <option value="1">1 minute</option>
-          <option value="5">5 minutes</option>
-          <option value="15">15 minutes</option>
-          <option value="30">30 minutes</option>
-        </select>
-      </div>
-    </div>
+        <div class="kv-list">
+          <div class="kv-row"><span>Created</span><span id="settings-created">–</span></div>
+          <div class="kv-row"><span>Location</span><span class="kv-path" id="settings-path" title="">–</span></div>
+        </div>
 
-    <div class="settings-section">
-      <div class="settings-section-title">About</div>
-      <div class="settings-about-row">
-        <span>Lockbook</span>
-        <span class="settings-about-value app-version" id="settings-app-version"></span>
-      </div>
-      <div class="settings-about-row">
-        <span>TimENC</span>
-        <span class="settings-about-value" id="settings-timenc-version">…</span>
-      </div>
-    </div>
+        <div class="error-msg settings-error" id="settings-error"></div>
+        <div class="pane-actions">
+          <span class="dirty-hint" id="settings-journal-dirty">Unsaved changes</span>
+          <button class="btn btn-primary" id="settings-save-btn">Save</button>
+        </div>
+      </section>
 
-    <div class="error-msg settings-error" id="settings-error"></div>
-    <div class="modal-actions">
-      <button class="btn btn-secondary" id="settings-cancel-btn">Cancel</button>
-      <button class="btn btn-primary" id="settings-save-btn">Save Settings</button>
+      <!-- ── Security ────────────────────────────────────────────────── -->
+      <section class="settings-pane" data-pane="security" role="tabpanel">
+        <header class="pane-head">
+          <h2>Security</h2>
+          <p>Change how this journal is unlocked. The whole file is re-encrypted.</p>
+        </header>
+
+        <div class="form-group">
+          <label class="form-label" for="settings-current-password">Current password</label>
+          <div class="pw-field">
+            <input class="form-input" id="settings-current-password" type="password" autocomplete="current-password"/>
+            <button type="button" class="pw-toggle" data-target="settings-current-password" title="Show password" aria-label="Show password"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="settings-new-password">New password</label>
+            <div class="pw-field">
+              <input class="form-input" id="settings-new-password" type="password" autocomplete="new-password"/>
+              <button type="button" class="pw-toggle" data-target="settings-new-password" title="Show password" aria-label="Show password"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="settings-confirm-password">Repeat new password</label>
+            <input class="form-input" id="settings-confirm-password" type="password" autocomplete="new-password"/>
+          </div>
+        </div>
+        <div class="pw-strength" id="settings-pw-strength" aria-live="polite">
+          <div class="pw-strength-bar"><span></span></div>
+          <span class="pw-strength-label">Leave empty to keep the current password</span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Keyfile</label>
+          <div class="segmented" id="settings-keyfile-mode">
+            <button type="button" class="seg-btn active" data-kf="keep">Keep</button>
+            <button type="button" class="seg-btn" data-kf="change">Use new keyfile</button>
+            <button type="button" class="seg-btn" data-kf="remove">Remove</button>
+          </div>
+          <div class="form-hint" id="settings-keyfile-status"></div>
+          <div class="keyfile-row" id="settings-keyfile-pick" hidden>
+            <input class="form-input" id="settings-new-keyfile" placeholder="Path to .key file…" spellcheck="false"/>
+            <button class="btn btn-secondary btn-sm" id="settings-browse-keyfile" type="button">Browse</button>
+            <button class="btn btn-secondary btn-sm" id="settings-generate-keyfile" type="button">Generate…</button>
+          </div>
+        </div>
+
+        <div class="error-msg settings-error" id="settings-security-error"></div>
+        <div class="pane-actions">
+          <button class="btn btn-primary" id="settings-rekey-btn">Re-encrypt journal</button>
+        </div>
+
+        <div class="kv-list kv-compact">
+          <div class="kv-row"><span>Cipher</span><span>ChaCha20-Poly1305</span></div>
+          <div class="kv-row"><span>Key derivation</span><span id="settings-kdf">Argon2id</span></div>
+        </div>
+      </section>
+
+      <!-- ── Preferences ─────────────────────────────────────────────── -->
+      <section class="settings-pane" data-pane="preferences" role="tabpanel">
+        <header class="pane-head">
+          <h2>Preferences</h2>
+          <p>Apply to every journal on this computer and take effect immediately.</p>
+        </header>
+
+        <div class="pref-row">
+          <div class="pref-text">
+            <label class="pref-title" for="settings-autolock">Auto-lock</label>
+            <span class="pref-desc">Save and lock after a period without activity.</span>
+          </div>
+          <select class="form-input pref-control" id="settings-autolock">
+            <option value="0">Never</option>
+            <option value="1">After 1 minute</option>
+            <option value="5">After 5 minutes</option>
+            <option value="15">After 15 minutes</option>
+            <option value="30">After 30 minutes</option>
+            <option value="60">After 1 hour</option>
+          </select>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <label class="pref-title" for="settings-paste-image">Pasted images</label>
+            <span class="pref-desc">What to do with an image pasted from the clipboard.</span>
+          </div>
+          <select class="form-input pref-control" id="settings-paste-image">
+            <option value="ask">Ask every time</option>
+            <option value="inline">Insert into text</option>
+            <option value="attachment">Add as attachment</option>
+          </select>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <span class="pref-title">Layout</span>
+            <span class="pref-desc">Sidebar width and attachment panel height.</span>
+          </div>
+          <button class="btn btn-secondary btn-sm pref-control" id="settings-reset-layout" type="button">Reset layout</button>
+        </div>
+        <div class="pref-row">
+          <div class="pref-text">
+            <span class="pref-title">Recent journals</span>
+            <span class="pref-desc" id="settings-recent-desc">Shown on the start screen.</span>
+          </div>
+          <button class="btn btn-secondary btn-sm pref-control" id="settings-clear-recent" type="button">Clear list</button>
+        </div>
+      </section>
+
+      <!-- ── About ───────────────────────────────────────────────────── -->
+      <section class="settings-pane" data-pane="about" role="tabpanel">
+        <div class="about-hero">
+          <svg width="56" height="56"><use href="#logo-icon"/></svg>
+          <div>
+            <div class="about-name">Lockbook <span class="app-version" id="settings-app-version"></span></div>
+            <div class="about-sub">Encrypted journal · GPL-3.0</div>
+          </div>
+        </div>
+        <div class="kv-list">
+          <div class="kv-row"><span>TimENC</span><span id="settings-timenc-version">…</span></div>
+          <div class="kv-row"><span>Encryption</span><span>In-process, no external tools</span></div>
+          <div class="kv-row"><span>Shortcuts</span><button class="link-btn" id="settings-show-shortcuts" type="button">Show keyboard shortcuts</button></div>
+        </div>
+        <div class="about-links">
+          <button class="btn btn-secondary btn-sm" data-href="https://github.com/SnowTimSwiss/LockBook" type="button">Lockbook on GitHub</button>
+          <button class="btn btn-secondary btn-sm" data-href="https://github.com/SnowTimSwiss/TimENC" type="button">TimENC on GitHub</button>
+        </div>
+      </section>
     </div>
   </div>
 </div>
@@ -393,6 +499,7 @@
     <div class="shortcut-row"><kbd>Ctrl+N</kbd><span>New entry</span></div>
     <div class="shortcut-row"><kbd>Ctrl+E</kbd><span>Emoji picker</span></div>
     <div class="shortcut-row"><kbd>Ctrl+L</kbd><span>Lock journal</span></div>
+    <div class="shortcut-row"><kbd>Ctrl+,</kbd><span>Settings</span></div>
     <div class="shortcut-row"><kbd>Ctrl+/</kbd><span>Show shortcuts</span></div>
     <div class="shortcut-row"><kbd>Enter</kbd><span>Confirm password</span></div>
     <div class="modal-actions" style="margin-top:16px">

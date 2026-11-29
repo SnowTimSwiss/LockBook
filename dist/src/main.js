@@ -8,9 +8,10 @@ if (window.__TAURI__ && !window.__TAURI__.invoke && window.__TAURI__.core) {
   window.__TAURI__.invoke = window.__TAURI__.core.invoke;
 }
 
-// Single source of truth for the version shown in the UI (footers, settings
-// "About" section). Keep in sync with Cargo.toml / tauri.conf.json / package.json.
-const APP_VERSION = "2.0.0";
+// Version shown in the UI (footers, settings "About" pane). The fallback is
+// replaced at startup by the real Cargo.toml version from `get_app_version`,
+// so the labels can no longer drift from the binary.
+let APP_VERSION = "2.1.1";
 
 // ── State ──
 let currentJournal = null;
@@ -91,7 +92,6 @@ document.addEventListener("DOMContentLoaded", () => {
   loadAutoLockMinutes();
   bindAutoLockActivity();
   bindExternalAttachmentSync();
-  scheduleTimEncCheck();
   bindWelcomeButtons();
   bindCreateScreen();
   bindLockScreen();
@@ -101,10 +101,6 @@ document.addEventListener("DOMContentLoaded", () => {
   setupKeyboardShortcuts();
   setupCloseGuard();
 
-  $id("timenc-download-link")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    window.__TAURI__.shell.open("https://github.com/SnowTimSwiss/TimENC/releases/latest");
-  });
   $id("shortcuts-close-btn")?.addEventListener("click", () => {
     $id("shortcuts-modal")?.classList.add("hidden");
   });
@@ -314,49 +310,18 @@ function applyAppVersionLabels() {
   document.querySelectorAll(".app-version").forEach((el) => {
     el.textContent = `v${APP_VERSION}`;
   });
-}
-
-// ═══════════════════════════════════════════════════════════════
-//  TIMENC CHECK
-// ═══════════════════════════════════════════════════════════════
-
-async function checkTimEnc() {
-  try {
-    const info = await window.__TAURI__.invoke("get_timenc_info");
-    if (info.found) {
-      const warn = $id("timenc-warning");
-      if (warn) warn.classList.remove("visible");
-    } else {
-      const warn = $id("timenc-warning");
-      if (warn) warn.classList.add("visible");
-      const msg = $id("timenc-warn-msg");
-      if (msg) msg.textContent = info.message || "TimENC CLI not found on PATH.";
-      if (info.searched_in) {
-        const ver = $id("timenc-ver");
-        if (ver) ver.textContent = `searched: ${info.searched_in}`;
-      }
-    }
-  } catch {
-    const warn = $id("timenc-warning");
-    if (warn) warn.classList.add("visible");
-  }
+  window.__TAURI__?.invoke?.("get_app_version")
+    .then((v) => {
+      if (!v || v === APP_VERSION) return;
+      APP_VERSION = v;
+      document.querySelectorAll(".app-version").forEach((el) => { el.textContent = `v${v}`; });
+    })
+    .catch(() => {});
 }
 
 // ═══════════════════════════════════════════════════════════════
 //  RECENT JOURNALS
 // ═══════════════════════════════════════════════════════════════
-
-function scheduleTimEncCheck() {
-  const run = () => {
-    checkTimEnc().catch((err) => console.warn("TimENC check failed:", err));
-  };
-
-  if ("requestIdleCallback" in window) {
-    window.requestIdleCallback(run, { timeout: 1500 });
-  } else {
-    setTimeout(run, 250);
-  }
-}
 
 function loadRecentJournals() {
   try {
@@ -547,10 +512,10 @@ function bindCreateScreen() {
     if (!dir) return;
     const kfPath = `${dir}/lockbook-key.key`;
     try {
-      await window.__TAURI__.invoke("generate_keyfile", { path: kfPath });
+      await window.__TAURI__.invoke("generate_keyfile", { outputPath: kfPath });
       currentKeyfile = kfPath;
       $id("create-keyfile").value = kfPath;
-      showStatus("Keyfile generiert: lockbook-key.key", 3000);
+      showStatus("Keyfile created: lockbook-key.key — keep a backup of it", 4000);
     } catch (err) {
       const errEl = $id("create-error");
       if (errEl) {
@@ -586,11 +551,11 @@ async function doCreateJournal() {
     errEl.style.display = "none";
   }
 
-  if (!name) return showCreateError("Name eingeben");
+  if (!name) return showCreateError("Please enter a name for the journal.");
   if (!folder) return showCreateError("Ordner auswählen");
-  if (!password) return showCreateError("Passwort eingeben");
-  if (password !== confirm) return showCreateError("Passwörter stimmen nicht überein");
-  if (password.length < 4) return showCreateError("Passwort zu kurz (min. 4 Zeichen)");
+  if (!password) return showCreateError("Please choose a password.");
+  if (password !== confirm) return showCreateError("The passwords don't match.");
+  if (password.length < 8) return showCreateError("Use at least 8 characters for the password.");
 
   const filePath = `${folder}/${name}.lbook`;
 
@@ -685,7 +650,7 @@ async function doUnlockJournal() {
     errEl.style.display = "none";
   }
 
-  if (!password) return showLockError("Passwort eingeben");
+  if (!password) return showLockError("Please enter the password.");
   if (!currentFilePath) return showLockError("Kein Journal ausgewählt");
 
   currentKeyfile = keyfile || null;
@@ -738,7 +703,7 @@ function showLockError(msg) {
     let clean = msg.replace(/\\u274c/g, "").replace(/\\u2705/g, "");
     clean = clean.replace(/^Error:\s*/i, "");
     if (clean.includes("exit code 1") || clean.includes("exit 1") || clean.includes("exitcode1")) {
-      clean = "Falsches Passwort oder korrupte Datei.";
+      clean = "Wrong password or damaged file.";
     }
     el.textContent = clean;
     el.style.display = "block";
@@ -827,127 +792,306 @@ function bindJournalUI() {
   $id("btn-shortcuts-help")?.addEventListener("click", toggleShortcutsModal);
 }
 
+// ═══════════════════════════════════════════════════════════════
+//  SETTINGS DIALOG
+// ═══════════════════════════════════════════════════════════════
+//
+// Four panes, each with its own commit model so nothing is saved by surprise:
+//   Journal      – name/type, saved with the "Save" button (normal journal save)
+//   Security     – password/keyfile, "Re-encrypt journal" re-keys the file
+//   Preferences  – app-wide (localStorage), applied the moment they change
+//   About        – read-only
+
+let settingsKeyfileMode = "keep";
+
 function bindSettingsUI() {
   bindModeToggle("settings-mode-toggle");
 
-  // Auto-lock applies immediately — it's an app-wide preference (localStorage),
-  // not tied to the journal-name/password "Save Settings" flow below.
-  $id("settings-autolock")?.addEventListener("change", () => {
-    setAutoLockMinutes(Number($id("settings-autolock").value) || 0);
+  $id("btn-settings")?.addEventListener("click", () => openSettingsModal());
+  $id("settings-close-btn")?.addEventListener("click", closeSettingsModal);
+  $id("settings-modal")?.addEventListener("mousedown", (e) => {
+    if (e.target === e.currentTarget) closeSettingsModal();
   });
 
-  $id("btn-settings")?.addEventListener("click", openSettingsModal);
-  $id("settings-close-btn")?.addEventListener("click", closeSettingsModal);
-  $id("settings-cancel-btn")?.addEventListener("click", closeSettingsModal);
-  $id("settings-save-btn")?.addEventListener("click", saveSettings);
-
-  // Enter-to-submit
-  ["settings-current-password", "settings-new-password", "settings-confirm-password"].forEach((id) => {
-    $id(id)?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") $id("settings-save-btn")?.click();
+  // Tabs (click + arrow keys)
+  const tabs = [...document.querySelectorAll(".settings-tab")];
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => selectSettingsTab(tab.dataset.tab));
+    tab.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === "ArrowDown" ? 1 : tabs.length - 1)) % tabs.length];
+      selectSettingsTab(next.dataset.tab);
+      next.focus();
     });
   });
+
+  // ── Journal pane ──
+  $id("settings-save-btn")?.addEventListener("click", saveJournalSettings);
+  $id("settings-journal-name")?.addEventListener("input", updateJournalDirtyHint);
+  $id("settings-journal-name")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") saveJournalSettings();
+  });
+  document.querySelectorAll("#settings-mode-toggle .mode-toggle-btn").forEach((b) =>
+    b.addEventListener("click", updateJournalDirtyHint)
+  );
+
+  // ── Security pane ──
+  document.querySelectorAll(".pw-toggle").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const input = $id(btn.dataset.target);
+      if (!input) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.classList.toggle("active", show);
+      btn.title = show ? "Hide password" : "Show password";
+    });
+  });
+  ["settings-new-password", "settings-confirm-password"].forEach((id) =>
+    $id(id)?.addEventListener("input", updatePasswordStrength)
+  );
+  ["settings-current-password", "settings-new-password", "settings-confirm-password"].forEach((id) =>
+    $id(id)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") reencryptJournal();
+    })
+  );
+  document.querySelectorAll("#settings-keyfile-mode .seg-btn").forEach((btn) =>
+    btn.addEventListener("click", () => setSettingsKeyfileMode(btn.dataset.kf))
+  );
+  $id("settings-browse-keyfile")?.addEventListener("click", async () => {
+    const file = await window.__TAURI__.dialog.open({
+      filters: [{ name: "Keyfile", extensions: ["key"] }],
+    });
+    if (file) $id("settings-new-keyfile").value = file;
+  });
+  $id("settings-generate-keyfile")?.addEventListener("click", async () => {
+    const dir = await window.__TAURI__.dialog.open({ directory: true });
+    if (!dir) return;
+    const kfPath = `${dir}/${keyfileBaseName()}.key`;
+    try {
+      await window.__TAURI__.invoke("generate_keyfile", { outputPath: kfPath });
+      $id("settings-new-keyfile").value = kfPath;
+      showStatus("Keyfile created — keep a backup of it", 4000);
+    } catch (err) {
+      showSettingsError("settings-security-error", cleanError(err));
+    }
+  });
+  $id("settings-rekey-btn")?.addEventListener("click", reencryptJournal);
+
+  // ── Preferences pane (applied immediately) ──
+  $id("settings-autolock")?.addEventListener("change", () => {
+    setAutoLockMinutes(Number($id("settings-autolock").value) || 0);
+    showStatus("Auto-lock updated", 2000);
+  });
+  $id("settings-paste-image")?.addEventListener("change", () => {
+    const v = $id("settings-paste-image").value;
+    try {
+      if (v === "inline" || v === "attachment") localStorage.setItem(PASTE_IMAGE_PREF_KEY, v);
+      else localStorage.removeItem(PASTE_IMAGE_PREF_KEY);
+    } catch {}
+  });
+  $id("settings-reset-layout")?.addEventListener("click", () => {
+    applySidebarWidth(SIDEBAR_DEFAULT_WIDTH, true);
+    applyAttachmentsHeight(ATTACHMENTS_DEFAULT_HEIGHT, true);
+    showStatus("Layout reset", 2000);
+  });
+  $id("settings-clear-recent")?.addEventListener("click", () => {
+    // Keep the journal that is open right now; forget the rest.
+    recentJournals = recentJournals.filter((r) => r.path === currentFilePath);
+    saveRecentJournals();
+    renderRecentJournals();
+    updateRecentDesc();
+    showStatus("Recent journals cleared", 2000);
+  });
+
+  // ── About pane ──
+  $id("settings-show-shortcuts")?.addEventListener("click", () => {
+    closeSettingsModal();
+    toggleShortcutsModal();
+  });
+  document.querySelectorAll(".about-links [data-href]").forEach((btn) =>
+    btn.addEventListener("click", () => window.__TAURI__?.shell?.open(btn.dataset.href))
+  );
 }
 
-function openSettingsModal() {
-  if (!currentJournal) return;
+function selectSettingsTab(name) {
+  document.querySelectorAll(".settings-tab").forEach((t) => {
+    const on = t.dataset.tab === name;
+    t.classList.toggle("active", on);
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll(".settings-pane").forEach((p) =>
+    p.classList.toggle("active", p.dataset.pane === name)
+  );
+}
 
+function openSettingsModal(tab = "journal") {
+  if (!currentJournal) return;
   const modal = $id("settings-modal");
   if (!modal) return;
 
-  clearSettingsError();
+  // Journal pane
+  clearSettingsError("settings-error");
   $id("settings-journal-name").value = getJournalDisplayName();
   setModeToggleValue("settings-mode-toggle", getJournalMode());
-  const autolockSelect = $id("settings-autolock");
-  if (autolockSelect) autolockSelect.value = String(autoLockMinutes);
-  $id("settings-current-password").value = "";
-  $id("settings-new-password").value = "";
-  $id("settings-confirm-password").value = "";
+  updateJournalDirtyHint();
+  fillJournalStats();
 
+  // Security pane
+  clearSettingsError("settings-security-error");
+  ["settings-current-password", "settings-new-password", "settings-confirm-password"].forEach((id) => {
+    const el = $id(id);
+    if (el) { el.value = ""; el.type = "password"; }
+  });
+  document.querySelectorAll(".pw-toggle").forEach((b) => b.classList.remove("active"));
+  $id("settings-new-keyfile").value = "";
+  setSettingsKeyfileMode("keep");
+  updatePasswordStrength();
+
+  // Preferences pane
+  const autolock = $id("settings-autolock");
+  if (autolock) {
+    // Keep a custom value (e.g. edited by hand) selectable instead of blank.
+    if (![...autolock.options].some((o) => o.value === String(autoLockMinutes))) {
+      autolock.add(new Option(`After ${autoLockMinutes} minutes`, String(autoLockMinutes)));
+    }
+    autolock.value = String(autoLockMinutes);
+  }
+  let pastePref = null;
+  try { pastePref = localStorage.getItem(PASTE_IMAGE_PREF_KEY); } catch {}
+  $id("settings-paste-image").value = pastePref === "inline" || pastePref === "attachment" ? pastePref : "ask";
+  updateRecentDesc();
+
+  // About pane
   const timencEl = $id("settings-timenc-version");
   if (timencEl) {
     timencEl.textContent = "…";
-    window.__TAURI__.invoke("get_timenc_version")
-      .then((v) => { timencEl.textContent = v || "unknown"; })
+    window.__TAURI__.invoke("get_timenc_details")
+      .then((d) => {
+        timencEl.innerHTML = `${escapeHtml(d.version)} <span class="kv-muted">· rev ${escapeHtml(d.rev)}</span>`;
+      })
       .catch(() => { timencEl.textContent = "unknown"; });
   }
 
+  selectSettingsTab(tab);
   modal.classList.remove("hidden");
-  $id("settings-journal-name")?.focus();
+  if (tab === "journal") $id("settings-journal-name")?.focus();
+  else document.querySelector(".settings-tab.active")?.focus();
 }
 
 function closeSettingsModal() {
   $id("settings-modal")?.classList.add("hidden");
+  // Don't leave typed passwords sitting in hidden inputs.
+  ["settings-current-password", "settings-new-password", "settings-confirm-password"].forEach((id) => {
+    const el = $id(id);
+    if (el) el.value = "";
+  });
 }
 
-function clearSettingsError() {
-  const el = $id("settings-error");
+function clearSettingsError(id) {
+  const el = $id(id);
   if (!el) return;
   el.textContent = "";
   el.style.display = "none";
 }
 
-function showSettingsError(message) {
-  const el = $id("settings-error");
+function showSettingsError(id, message) {
+  const el = $id(id);
   if (!el) return;
   el.textContent = message;
   el.style.display = "block";
 }
 
-async function saveSettings() {
-  if (!currentJournal || !currentFilePath || !currentPassword) return;
+function cleanError(err) {
+  return (err?.toString?.() || String(err)).replace(/^Error:\s*/i, "");
+}
 
-  clearSettingsError();
+function keyfileBaseName() {
+  const base = (getJournalDisplayName() || "lockbook").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "");
+  return `${base || "lockbook"}-key`;
+}
 
-  const saveButton = $id("settings-save-btn");
+function updateRecentDesc() {
+  const el = $id("settings-recent-desc");
+  if (!el) return;
+  const n = recentJournals.length;
+  el.textContent = n ? `${n} journal${n === 1 ? "" : "s"} on the start screen.` : "The list is empty.";
+}
+
+// ── Journal pane ──
+
+function updateJournalDirtyHint() {
+  const hint = $id("settings-journal-dirty");
+  if (!hint) return;
   const name = ($id("settings-journal-name")?.value || "").trim();
-  const currentPasswordInput = $id("settings-current-password")?.value || "";
-  const newPassword = $id("settings-new-password")?.value || "";
-  const confirmPassword = $id("settings-confirm-password")?.value || "";
-  const wantsPasswordChange = Boolean(currentPasswordInput || newPassword || confirmPassword);
-  const previousMetadata = currentJournal.metadata ? { ...currentJournal.metadata } : null;
+  const changed = name !== getJournalDisplayName() || getModeToggleValue("settings-mode-toggle") !== getJournalMode();
+  hint.classList.toggle("visible", changed);
+}
 
-  if (!name) return showSettingsError("Journal name eingeben");
-
-  if (wantsPasswordChange) {
-    if (!currentPasswordInput) return showSettingsError("Aktuelles Passwort eingeben");
-    if (!newPassword) return showSettingsError("Neues Passwort eingeben");
-    if (newPassword !== confirmPassword) return showSettingsError("Neue Passwoerter stimmen nicht ueberein");
-    if (newPassword.length < 4) return showSettingsError("Neues Passwort zu kurz (min. 4 Zeichen)");
+function fillJournalStats() {
+  const entries = currentJournal?.entries || [];
+  let attachments = 0;
+  let words = 0;
+  for (const e of entries) {
+    attachments += (e.attachments || []).length;
+    const text = htmlToPlainText(e.content || "").trim();
+    if (text) words += text.split(/\s+/).length;
   }
+  const fmt = (n) => n.toLocaleString();
+  $id("stat-entries").textContent = fmt(entries.length);
+  $id("stat-attachments").textContent = fmt(attachments);
+  $id("stat-words").textContent = fmt(words);
+  $id("stat-size").textContent = "–";
 
-  const previousPassword = currentPassword;
+  const created = currentJournal?.metadata?.created;
+  $id("settings-created").textContent = created
+    ? new Date(created).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })
+    : "–";
+  const pathEl = $id("settings-path");
+  // LRM marks keep the leading "/" in place under the CSS `direction: rtl`
+  // that makes long paths truncate from the left (showing the file name).
+  pathEl.textContent = currentFilePath ? `\u200E${currentFilePath}\u200E` : "–";
+  pathEl.title = currentFilePath || "";
+
+  const kdfEl = $id("settings-kdf");
+  kdfEl.textContent = "Argon2id";
+  window.__TAURI__.invoke("get_journal_info")
+    .then((info) => {
+      if (!info) return;
+      $id("stat-size").textContent = formatFileSize(info.file_size);
+      const mib = Math.round(info.kdf_memory_kib / 1024);
+      kdfEl.textContent = `Argon2id · ${mib} MiB · ${info.kdf_time_cost} passes`;
+    })
+    .catch(() => {});
+}
+
+async function saveJournalSettings() {
+  if (!currentJournal || !currentFilePath || !currentPassword) return;
+  clearSettingsError("settings-error");
+
+  const name = ($id("settings-journal-name")?.value || "").trim();
+  if (!name) return showSettingsError("settings-error", "Please enter a name for the journal.");
+
+  const btn = $id("settings-save-btn");
+  const previousMetadata = currentJournal.metadata ? { ...currentJournal.metadata } : null;
   try {
-    if (saveButton) saveButton.disabled = true;
+    if (btn) btn.disabled = true;
     syncActiveEntry();
-
-    if (!currentJournal.metadata || typeof currentJournal.metadata !== "object") {
-      currentJournal.metadata = {};
-    }
+    if (!currentJournal.metadata || typeof currentJournal.metadata !== "object") currentJournal.metadata = {};
     currentJournal.metadata.name = name;
     currentJournal.metadata.mode = getModeToggleValue("settings-mode-toggle");
     currentJournal.metadata.modified = new Date().toISOString();
     normalizeJournalData();
 
-    if (wantsPasswordChange) {
-      const payload = buildJournalPayload();
-      await window.__TAURI__.invoke("change_journal_password", {
-        path: currentFilePath,
-        currentPassword: currentPasswordInput,
-        newPassword,
-        keyfile: currentKeyfile || null,
-        data: payload,
-      });
-      currentPassword = newPassword;
-      clearDirty();
-      showStatus("Settings saved", 3000);
-    } else {
-      const saved = await persistJournal({
-        successMessage: "Settings saved",
-        successDuration: 3000,
-        errorPrefix: "Settings save failed: ",
-      });
-      if (!saved) return;
+    const saved = await persistJournal({
+      successMessage: "Journal settings saved",
+      successDuration: 3000,
+      errorPrefix: "Saving settings failed: ",
+    });
+    if (!saved) {
+      if (previousMetadata) currentJournal.metadata = previousMetadata;
+      return showSettingsError("settings-error", "Could not save the journal. See the status bar for details.");
     }
 
     addToRecent(currentFilePath, name);
@@ -955,14 +1099,131 @@ async function saveSettings() {
     updateTitleSurfaces();
     applyModeUi();
     renderEntryList();
-    closeSettingsModal();
+    updateJournalDirtyHint();
+    fillJournalStats();
   } catch (err) {
-    currentPassword = previousPassword;
     if (previousMetadata) currentJournal.metadata = previousMetadata;
-    const message = err?.toString?.() || String(err);
-    showSettingsError(message.replace(/^Error:\s*/i, ""));
+    showSettingsError("settings-error", cleanError(err));
   } finally {
-    if (saveButton) saveButton.disabled = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// ── Security pane ──
+
+function setSettingsKeyfileMode(mode) {
+  settingsKeyfileMode = mode;
+  document.querySelectorAll("#settings-keyfile-mode .seg-btn").forEach((b) =>
+    b.classList.toggle("active", b.dataset.kf === mode)
+  );
+  $id("settings-keyfile-pick").hidden = mode !== "change";
+  const removeBtn = document.querySelector('#settings-keyfile-mode [data-kf="remove"]');
+  if (removeBtn) removeBtn.disabled = !currentKeyfile;
+
+  const status = $id("settings-keyfile-status");
+  const name = currentKeyfile ? currentKeyfile.split(/[\\/]/).pop() : null;
+  if (mode === "keep") {
+    status.textContent = name ? `Currently unlocked with password + ${name}` : "Currently unlocked with the password only.";
+  } else if (mode === "change") {
+    status.textContent = "After re-encrypting, the journal needs the password and this keyfile.";
+  } else {
+    status.textContent = "After re-encrypting, the password alone unlocks the journal.";
+  }
+  updatePasswordStrength();
+}
+
+// Rough entropy estimate: character-class pool × length. Good enough to steer
+// people away from short or single-class passwords; not a security guarantee.
+function passwordStrength(pw) {
+  if (!pw) return { score: 0, label: "" };
+  let pool = 0;
+  if (/[a-z]/.test(pw)) pool += 26;
+  if (/[A-Z]/.test(pw)) pool += 26;
+  if (/\d/.test(pw)) pool += 10;
+  if (/[^A-Za-z0-9]/.test(pw)) pool += 33;
+  const bits = pw.length * Math.log2(Math.max(pool, 1));
+  if (bits < 40) return { score: 1, label: "Weak" };
+  if (bits < 60) return { score: 2, label: "Fair" };
+  if (bits < 80) return { score: 3, label: "Good" };
+  return { score: 4, label: "Strong" };
+}
+
+function updatePasswordStrength() {
+  const wrap = $id("settings-pw-strength");
+  if (!wrap) return;
+  const pw = $id("settings-new-password")?.value || "";
+  const confirm = $id("settings-confirm-password")?.value || "";
+  const label = wrap.querySelector(".pw-strength-label");
+  const { score, label: text } = passwordStrength(pw);
+  wrap.dataset.score = String(score);
+  if (!pw) {
+    label.textContent = settingsKeyfileMode === "keep"
+      ? "Leave empty to keep the current password."
+      : "Leave empty to keep the current password and only change the keyfile.";
+  } else if (confirm && confirm !== pw) {
+    label.textContent = `${text} · passwords don't match yet`;
+  } else {
+    label.textContent = text;
+  }
+  const btn = $id("settings-rekey-btn");
+  if (btn) btn.textContent = pw ? "Change password" : (settingsKeyfileMode === "keep" ? "Re-encrypt journal" : "Update keyfile");
+}
+
+async function reencryptJournal() {
+  if (!currentJournal || !currentFilePath || !currentPassword) return;
+  clearSettingsError("settings-security-error");
+
+  const current = $id("settings-current-password")?.value || "";
+  const next = $id("settings-new-password")?.value || "";
+  const confirm = $id("settings-confirm-password")?.value || "";
+  const newKeyfile = ($id("settings-new-keyfile")?.value || "").trim();
+  const err = (m) => showSettingsError("settings-security-error", m);
+
+  if (!current) return err("Enter your current password to confirm the change.");
+  if (next || confirm) {
+    if (next !== confirm) return err("The new passwords don't match.");
+    if (next.length < 8) return err("Use at least 8 characters for the new password.");
+  }
+  if (!next && settingsKeyfileMode === "keep") {
+    return err("Nothing to change — enter a new password or pick a keyfile option.");
+  }
+  if (settingsKeyfileMode === "change" && !newKeyfile) return err("Choose or generate the new keyfile first.");
+
+  const targetPassword = next || current;
+  const btn = $id("settings-rekey-btn");
+  const idle = btn?.textContent;
+  try {
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span>Re-encrypting…'; }
+    syncActiveEntry();
+    normalizeJournalData();
+    await window.__TAURI__.invoke("change_journal_password", {
+      path: currentFilePath,
+      currentPassword: current,
+      newPassword: targetPassword,
+      keyfile: currentKeyfile || null,
+      changeKeyfile: settingsKeyfileMode !== "keep",
+      newKeyfile: settingsKeyfileMode === "change" ? newKeyfile : null,
+      data: buildJournalPayload(),
+    });
+    currentPassword = targetPassword;
+    if (settingsKeyfileMode === "change") currentKeyfile = newKeyfile;
+    if (settingsKeyfileMode === "remove") currentKeyfile = null;
+    clearDirty();
+
+    const what = next
+      ? (settingsKeyfileMode === "keep" ? "Password changed" : "Password and keyfile updated")
+      : (settingsKeyfileMode === "remove" ? "Keyfile removed" : "Keyfile updated");
+    showStatus(what, 3500);
+    ["settings-current-password", "settings-new-password", "settings-confirm-password", "settings-new-keyfile"]
+      .forEach((id) => { const el = $id(id); if (el) el.value = ""; });
+    setSettingsKeyfileMode("keep");
+    fillJournalStats();
+  } catch (e) {
+    const msg = cleanError(e);
+    err(/decrypt|password|keyfile/i.test(msg) ? "Current password (or keyfile) is wrong." : msg);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = idle; }
+    updatePasswordStrength();
   }
 }
 
@@ -2741,6 +3002,12 @@ function setupKeyboardShortcuts() {
       toggleShortcutsModal();
     }
 
+    // Ctrl+, → Settings
+    if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+      e.preventDefault();
+      if (currentJournal) openSettingsModal();
+    }
+
     // Ctrl+L → Lock now (same as auto-lock, just manual)
     if ((e.ctrlKey || e.metaKey) && e.key === "l") {
       e.preventDefault();
@@ -2751,7 +3018,7 @@ function setupKeyboardShortcuts() {
     if (e.key === "Escape") {
       $id("emoji-modal")?.classList.add("hidden");
       $id("shortcuts-modal")?.classList.add("hidden");
-      $id("settings-modal")?.classList.add("hidden");
+      if (!$id("settings-modal")?.classList.contains("hidden")) closeSettingsModal();
       $id("paste-image-modal")?.classList.add("hidden");
     }
   });

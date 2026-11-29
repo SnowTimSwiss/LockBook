@@ -337,6 +337,39 @@ mod tests {
     }
 
     #[test]
+    fn container_info_reads_header_without_password() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("diary.lbook");
+        let data = journal_with_attachment(BASE64.encode([1u8, 2, 3]));
+        save_journal(path.to_str().unwrap(), "pw", None, &data).unwrap();
+        let info = container::read_container_info(&path).unwrap();
+        assert_eq!(info.format_version, 1);
+        assert_eq!(info.kdf_memory_kib, timenc::KdfParams::BALANCED.memory_kib);
+        assert_eq!(info.kdf_time_cost, timenc::KdfParams::BALANCED.time_cost);
+        assert_eq!(info.file_size, std::fs::metadata(&path).unwrap().len());
+    }
+
+    #[test]
+    fn rekey_with_new_keyfile_then_remove_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("diary.lbook");
+        let p = path.to_str().unwrap();
+        let kf = dir.path().join("new.key");
+        timenc::generate_keyfile(&kf).unwrap();
+        let kf = kf.to_str().unwrap();
+        let data = journal_with_attachment(BASE64.encode([9u8; 16]));
+
+        save_journal(p, "pw", None, &data).unwrap();
+        // Add a keyfile: the password alone must no longer open it.
+        save_journal(p, "pw2", Some(kf), &data).unwrap();
+        assert!(load_journal(p, "pw2", None).is_err());
+        assert!(load_journal(p, "pw2", Some(kf)).is_ok());
+        // Remove it again.
+        save_journal(p, "pw2", None, &data).unwrap();
+        assert!(load_journal(p, "pw2", None).is_ok());
+    }
+
+    #[test]
     fn save_journal_with_empty_attachment_data() {
         // A migrated v1 attachment whose bytes were stripped and never refilled.
         let dir = tempfile::TempDir::new().unwrap();

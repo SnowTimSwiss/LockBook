@@ -125,6 +125,38 @@ struct BlobLoc {
     nonce: [u8; NONCE_SIZE],
 }
 
+/// Public, unencrypted facts about a container, read from its header alone
+/// (no password needed). Shown in the settings dialog.
+#[derive(Debug, Clone, Serialize)]
+pub struct ContainerInfo {
+    pub format_version: u8,
+    pub kdf_time_cost: u32,
+    pub kdf_memory_kib: u32,
+    pub kdf_parallelism: u32,
+    pub file_size: u64,
+}
+
+/// Read [`ContainerInfo`] from the header of the `LBOOK2` file at `path`.
+pub fn read_container_info(path: &Path) -> Result<ContainerInfo> {
+    let mut f = File::open(path)?;
+    let file_size = f.metadata()?.len();
+    let mut header = [0u8; HEADER_PREFIX_LEN];
+    f.read_exact(&mut header)
+        .map_err(|_| JournalError::InvalidFormat("file smaller than container header".to_string()))?;
+    if !is_container(&header) {
+        return Err(JournalError::InvalidFormat("not a Lockbook container".to_string()));
+    }
+    let u32_at = |p: usize| u32::from_le_bytes(header[p..p + 4].try_into().unwrap());
+    let p = 7 + SALT_SIZE;
+    Ok(ContainerInfo {
+        format_version: header[6],
+        kdf_time_cost: u32_at(p),
+        kdf_memory_kib: u32_at(p + 4),
+        kdf_parallelism: u32_at(p + 8),
+        file_size,
+    })
+}
+
 /// A decrypted, in-memory handle to an open container: the master key plus the
 /// blob table, so individual attachment blobs can be decrypted on demand without
 /// re-deriving the key or reading the whole file. Dropping it zeroizes the key.

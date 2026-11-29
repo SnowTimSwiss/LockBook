@@ -73,6 +73,8 @@ fn main() {
             commands::list_entries,
             // Utility
             commands::get_app_version,
+            commands::get_journal_info,
+            commands::get_timenc_details,
             commands::write_text_file,
             // Attachments
             commands::read_attachment_file,

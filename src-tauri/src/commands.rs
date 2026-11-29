@@ -255,9 +255,18 @@ pub async fn change_journal_password(
     current_password: String,
     new_password: String,
     keyfile: Option<String>,
+    // When `true`, the journal is re-encrypted with `new_keyfile` instead of
+    // `keyfile` (`None` removes the keyfile requirement). Omitted = keep it.
+    change_keyfile: Option<bool>,
+    new_keyfile: Option<String>,
     mut data: JournalData,
     state: State<'_, JournalState>,
 ) -> Result<()> {
+    let target_keyfile = if change_keyfile.unwrap_or(false) {
+        new_keyfile.filter(|k| !k.trim().is_empty())
+    } else {
+        keyfile.clone()
+    };
     let verify_path = path.clone();
     let verify_keyfile = keyfile.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -279,7 +288,7 @@ pub async fn change_journal_password(
         encryption::save_journal(
             &data_path,
             &new_password,
-            keyfile.as_deref(),
+            target_keyfile.as_deref(),
             &data_for_disk,
         )
     })
@@ -365,6 +374,21 @@ pub fn list_entries(state: State<'_, JournalState>) -> Result<Vec<JournalEntry>>
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Header facts about the open journal file (format, Argon2 costs, size) for
+/// the settings dialog. `None` when no journal is open or the file is a legacy
+/// v1 journal that has not been migrated yet.
+#[tauri::command]
+pub fn get_journal_info(state: State<'_, JournalState>) -> Option<encryption::container::ContainerInfo> {
+    let path = state.0.lock().unwrap().as_ref()?.path.clone();
+    encryption::container::read_container_info(std::path::Path::new(&path)).ok()
+}
+
+/// Bundled TimENC version, split into its parts for display.
+#[tauri::command]
+pub fn get_timenc_details() -> serde_json::Value {
+    serde_json::json!({ "version": TIMENC_VERSION, "rev": TIMENC_REV })
 }
 
 /// Write a UTF-8 text file to disk (used for Markdown export).
