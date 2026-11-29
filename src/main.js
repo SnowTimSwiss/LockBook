@@ -11,7 +11,7 @@ if (window.__TAURI__ && !window.__TAURI__.invoke && window.__TAURI__.core) {
 // Version shown in the UI (footers, settings "About" pane). The fallback is
 // replaced at startup by the real Cargo.toml version from `get_app_version`,
 // so the labels can no longer drift from the binary.
-let APP_VERSION = "2.1.1";
+let APP_VERSION = "2.2.0";
 
 // ── State ──
 let currentJournal = null;

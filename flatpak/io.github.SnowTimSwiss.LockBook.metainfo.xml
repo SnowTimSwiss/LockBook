@@ -20,6 +20,19 @@
   </developer>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.2.0" date="2026-11-29">
+      <description>
+        <p>Redesigned settings and an updated encryption core.</p>
+        <ul>
+          <li>Settings are now organised in tabs: Journal, Security, Preferences and About</li>
+          <li>Add, replace or remove a keyfile when changing the password</li>
+          <li>Password strength meter, journal statistics and encryption details</li>
+          <li>Pasted-image behaviour and layout can now be reset from Preferences</li>
+          <li>Bundled TimENC updated to 4.0.0, which rejects unsafe key-derivation parameters</li>
+          <li>Fixed keyfile generation when creating a journal and the version shown in the app</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.1.1" date="2026-09-28">
       <description>
         <p>Fixes the release pipeline so Linux (.deb, Flatpak) and macOS packages are attached to the release again.</p>
